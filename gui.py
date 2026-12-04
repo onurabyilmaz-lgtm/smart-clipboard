@@ -9,7 +9,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
 from detector import detect_type
-from scraper import TitleError, fetch_title, normalize_url
+from scraper import TIMEOUT_SECONDS, TitleError, fetch_title, normalize_url
 from storage import (
     load_history,
     save_history,
@@ -379,7 +379,8 @@ class ClipboardApp:
             self.show_status("Başlık zaten kayıtlı")
             return
 
-        # No threads: the window waits while the page downloads (max ~5 seconds).
+        # No threads: the window freezes while the page downloads (usually under a
+        # second, a few seconds at most for a slow or unreachable site).
         # So show a message and a busy cursor first, and draw them right now.
         self.status_label.config(text="Başlık getiriliyor...")
         self.root.config(cursor="watch")
@@ -389,7 +390,7 @@ class ClipboardApp:
             title = fetch_title(entry["text"])
         except requests.Timeout:
             # Checked before ConnectionError: a connect timeout is both kinds.
-            self.show_status("Zaman aşımı: site 5 saniyede cevap vermedi")
+            self.show_status(f"Zaman aşımı: site {TIMEOUT_SECONDS} saniyede cevap vermedi")
             return
         except requests.ConnectionError:
             self.show_status("Bağlantı kurulamadı (internet yok veya site bulunamadı)")

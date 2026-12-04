@@ -55,6 +55,11 @@ class FakeResponse:
         self.headers = {"Content-Type": content_type}
         self.status_code = status_code
 
+    def iter_content(self, chunk_size):
+        """Give the content in pieces of chunk_size bytes, like the real Response."""
+        for start in range(0, len(self.content), chunk_size):
+            yield self.content[start:start + chunk_size]
+
     def raise_for_status(self):
         """Raise HTTPError for 4xx/5xx codes, like the real Response."""
         if self.status_code >= 400:
@@ -76,14 +81,14 @@ def fake_get(response, calls):
 
 
 def test_fetch_title():
-    """fetch_title() uses timeout=5, returns the title and raises TitleError for bad pages."""
+    """fetch_title() uses a timeout of at most 3 s, returns the title and raises TitleError for bad pages."""
     real_get = scraper.requests.get
     calls = []
     try:
         scraper.requests.get = fake_get(FakeResponse("<title>Örnek Site</title>".encode("utf-8")), calls)
         check("fetch: title returned", fetch_title("www.ornek.com") == "Örnek Site")
         check("fetch: www. address fixed", calls[-1][0] == "https://www.ornek.com")
-        check("fetch: timeout is 5 seconds", calls[-1][1]["timeout"] == 5)
+        check("fetch: timeout is at most 3 seconds", 0 < calls[-1][1]["timeout"] <= 3)
 
         scraper.requests.get = fake_get(FakeResponse(b"%PDF-1.7", "application/pdf"), calls)
         try:
@@ -109,6 +114,31 @@ def test_fetch_title():
         scraper.requests.get = real_get
 
 
+def test_read_limited():
+    """A huge page is read only up to MAX_BYTES; a too slow page raises Timeout."""
+    big_page = b"<title>Buyuk</title>" + b"x" * (5 * scraper.MAX_BYTES)
+    data = scraper.read_limited(FakeResponse(big_page))
+    check("big page: stops near MAX_BYTES", scraper.MAX_BYTES <= len(data) < scraper.MAX_BYTES + scraper.CHUNK_SIZE)
+    check("big page: title still found", extract_title(data) == "Buyuk")
+
+    # Fake clock: every call is 2 seconds later, so the deadline passes quickly.
+    real_monotonic = scraper.time.monotonic
+    fake_now = [0]
+
+    def fake_monotonic():
+        fake_now[0] += 2
+        return fake_now[0]
+
+    scraper.time.monotonic = fake_monotonic
+    try:
+        scraper.read_limited(FakeResponse(b"y" * (4 * scraper.CHUNK_SIZE)))
+        check("slow page raises Timeout", False)
+    except requests.Timeout:
+        check("slow page raises Timeout", True)
+    finally:
+        scraper.time.monotonic = real_monotonic
+
+
 def run():
     """Run all scraper tests (no internet needed)."""
     test_normal_page()
@@ -117,3 +147,4 @@ def run():
     test_turkish_title()
     test_normalize_url()
     test_fetch_title()
+    test_read_limited()
