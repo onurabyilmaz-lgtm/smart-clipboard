@@ -1,12 +1,21 @@
 import tkinter as tk
-from tkinter import ttk
+import webbrowser
+from tkinter import messagebox, ttk
 
 import pyperclip
 
 from detector import detect_type
-from storage import load_history, save_history, add_entry
+from storage import (
+    load_history,
+    save_history,
+    add_entry,
+    toggle_pin,
+    delete_entry,
+    clear_unpinned,
+)
 
 CHECK_INTERVAL_MS = 500  # how often the clipboard is checked
+STATUS_CLEAR_MS = 3000   # how long a status message stays visible
 PREVIEW_LENGTH = 60
 
 
@@ -15,6 +24,7 @@ class ClipboardApp:
         """Load the history, build the window and start watching the clipboard."""
         self.root = root
         self.history = load_history()
+        self.status_job = None  # id of the after() call that clears the status bar
 
         # Remember the current clipboard so it is not added at startup.
         self.last_text = self.read_clipboard()
@@ -23,13 +33,27 @@ class ClipboardApp:
         self.refresh_list()
         self.check_clipboard()
 
+    # ------------------------------------------------------------------
+    # Building the window
+    # ------------------------------------------------------------------
+
     def build_widgets(self):
-        """Create the history table with a scrollbar."""
-        list_frame = ttk.Frame(self.root, padding=10)
+        """Create the status bar, history table, buttons and detail panel."""
+        # Status bar is packed first with side="bottom" so it stays at the very bottom.
+        self.status_label = ttk.Label(self.root, text="", relief="sunken", anchor="w", padding=(6, 2))
+        self.status_label.pack(side="bottom", fill="x")
+
+        self.build_table()
+        self.build_buttons()
+        self.build_detail_panel()
+
+    def build_table(self):
+        """Create the history table (Treeview) with a scrollbar and key bindings."""
+        list_frame = ttk.Frame(self.root, padding=(10, 10, 10, 0))
         list_frame.pack(fill="both", expand=True)
 
         columns = ("pin", "time", "type", "preview")
-        self.tree = ttk.Treeview(list_frame, columns=columns, show="headings")
+        self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", selectmode="browse")
         self.tree.heading("pin", text="📌")
         self.tree.heading("time", text="Zaman")
         self.tree.heading("type", text="Tür")
@@ -45,6 +69,46 @@ class ClipboardApp:
         self.tree.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
 
+        # Events: selecting a row, double click, Enter and Delete keys.
+        self.tree.bind("<<TreeviewSelect>>", self.on_select)
+        self.tree.bind("<Double-1>", self.copy_selected)
+        self.tree.bind("<Return>", self.copy_selected)
+        self.tree.bind("<Delete>", self.delete_selected)
+
+    def build_buttons(self):
+        """Create the row of action buttons under the table."""
+        button_frame = ttk.Frame(self.root, padding=(10, 6))
+        button_frame.pack(fill="x")
+
+        ttk.Button(button_frame, text="Kopyala", command=self.copy_selected).pack(side="left", padx=(0, 5))
+        ttk.Button(button_frame, text="Sabitle / Kaldır", command=self.toggle_pin_selected).pack(side="left", padx=5)
+        ttk.Button(button_frame, text="Sil", command=self.delete_selected).pack(side="left", padx=5)
+        ttk.Button(button_frame, text="Temizle", command=self.clear_history).pack(side="left", padx=5)
+
+    def build_detail_panel(self):
+        """Create the panel that shows the full text of the selected record."""
+        detail_frame = ttk.LabelFrame(self.root, text="Detay", padding=6)
+        detail_frame.pack(fill="x", padx=10, pady=(0, 10))
+
+        # Right side: color box (only for colors) and "open in browser" button.
+        side_frame = ttk.Frame(detail_frame)
+        side_frame.pack(side="right", fill="y", padx=(6, 0))
+
+        self.open_button = ttk.Button(side_frame, text="Tarayıcıda aç", command=self.open_url, state="disabled")
+        self.open_button.pack(side="top")
+
+        # A plain tk.Label is used because ttk widgets do not accept a "bg" color.
+        self.color_box = tk.Label(side_frame, width=8, height=2, relief="solid", borderwidth=1)
+        # The color box is hidden at the start; show_details() packs it when needed.
+
+        # Left side: read-only text area with the full content.
+        self.detail_text = tk.Text(detail_frame, height=5, wrap="word", state="disabled")
+        self.detail_text.pack(side="left", fill="both", expand=True)
+
+    # ------------------------------------------------------------------
+    # Clipboard watching and the table
+    # ------------------------------------------------------------------
+
     def read_clipboard(self):
         """Return the clipboard text, or an empty string if it cannot be read."""
         try:
@@ -59,16 +123,18 @@ class ClipboardApp:
 
         if text != self.last_text and text.strip() != "":
             self.last_text = text
+            # Remember the selection BEFORE the list changes (indexes will shift).
+            selected_entry = self.get_selected_entry()
             item_type = detect_type(text)
             add_entry(self.history, text, item_type)
             save_history(self.history)
-            self.refresh_list()
+            self.refresh_list(selected_entry)
 
         # Run this method again after CHECK_INTERVAL_MS (no threads needed).
         self.root.after(CHECK_INTERVAL_MS, self.check_clipboard)
 
-    def refresh_list(self):
-        """Clear the table and show all records, pinned ones first."""
+    def refresh_list(self, selected_entry=None):
+        """Redraw the table (pinned first) and select selected_entry again if given."""
         self.tree.delete(*self.tree.get_children())
 
         pinned = [i for i, entry in enumerate(self.history) if entry["pinned"]]
@@ -81,6 +147,15 @@ class ClipboardApp:
             # The row id is the record's index in self.history.
             self.tree.insert("", "end", iid=str(index), values=values)
 
+        # Indexes may have changed, so find the selected record again.
+        if selected_entry is not None and selected_entry in self.history:
+            new_id = str(self.history.index(selected_entry))
+            self.tree.selection_set(new_id)
+            self.tree.see(new_id)
+            self.show_details(selected_entry)
+        else:
+            self.clear_details()
+
     def make_preview(self, text):
         """Return the first line of the text, cut to PREVIEW_LENGTH characters."""
         # splitlines() handles both "\n" and Windows "\r\n" line endings.
@@ -89,3 +164,147 @@ class ClipboardApp:
         if len(first_line) > PREVIEW_LENGTH:
             return first_line[:PREVIEW_LENGTH] + "..."
         return first_line
+
+    def get_selected_index(self):
+        """Return the history index of the selected row, or None if nothing is selected."""
+        selection = self.tree.selection()
+        if not selection:
+            return None
+        return int(selection[0])
+
+    def get_selected_entry(self):
+        """Return the selected record (dict), or None if nothing is selected."""
+        index = self.get_selected_index()
+        if index is None:
+            return None
+        return self.history[index]
+
+    # ------------------------------------------------------------------
+    # Detail panel
+    # ------------------------------------------------------------------
+
+    def on_select(self, event):
+        """Show the details of the row the user selected."""
+        entry = self.get_selected_entry()
+        if entry is None:
+            self.clear_details()
+        else:
+            self.show_details(entry)
+
+    def show_details(self, entry):
+        """Fill the detail panel with the full text, color box and URL button."""
+        self.set_detail_text(entry["text"])
+
+        # Color box: only for colors. An invalid color must not crash the app.
+        self.color_box.pack_forget()
+        if entry["type"] == "color":
+            try:
+                self.color_box.config(bg=entry["text"].strip())
+                self.color_box.pack(side="top", pady=(6, 0))
+            except tk.TclError:
+                pass
+
+        # "Open in browser" button: only active for URLs.
+        if entry["type"] == "url":
+            self.open_button.config(state="normal")
+        else:
+            self.open_button.config(state="disabled")
+
+    def clear_details(self):
+        """Empty the detail panel when no record is selected."""
+        self.set_detail_text("")
+        self.color_box.pack_forget()
+        self.open_button.config(state="disabled")
+
+    def set_detail_text(self, text):
+        """Put text into the read-only Text widget."""
+        self.detail_text.config(state="normal")   # unlock to change it
+        self.detail_text.delete("1.0", "end")
+        self.detail_text.insert("1.0", text)
+        self.detail_text.config(state="disabled")  # lock again
+
+    def open_url(self):
+        """Open the selected URL in the default web browser."""
+        entry = self.get_selected_entry()
+        if entry is None or entry["type"] != "url":
+            self.show_status("Önce bir URL kaydı seç")
+            return
+
+        url = entry["text"].strip()
+        if url.lower().startswith("www."):
+            url = "https://" + url
+        webbrowser.open(url)
+        self.show_status("Tarayıcıda açıldı")
+
+    # ------------------------------------------------------------------
+    # Button actions
+    # ------------------------------------------------------------------
+
+    def copy_selected(self, event=None):
+        """Copy the selected record back to the clipboard."""
+        entry = self.get_selected_entry()
+        if entry is None:
+            self.show_status("Önce bir kayıt seç")
+            return
+
+        pyperclip.copy(entry["text"])
+        # Remember it, so check_clipboard() does not add it again.
+        self.last_text = entry["text"]
+        self.show_status("Kopyalandı")
+
+    def toggle_pin_selected(self):
+        """Pin or unpin the selected record."""
+        index = self.get_selected_index()
+        if index is None:
+            self.show_status("Önce bir kayıt seç")
+            return
+
+        toggle_pin(self.history, index)
+        save_history(self.history)
+        self.refresh_list(self.history[index])
+
+        if self.history[index]["pinned"]:
+            self.show_status("Sabitlendi")
+        else:
+            self.show_status("Sabitleme kaldırıldı")
+
+    def delete_selected(self, event=None):
+        """Delete the selected record."""
+        index = self.get_selected_index()
+        if index is None:
+            self.show_status("Önce bir kayıt seç")
+            return
+
+        delete_entry(self.history, index)
+        save_history(self.history)
+        self.refresh_list()
+        self.show_status("Silindi")
+
+    def clear_history(self):
+        """Delete all records except the pinned ones, after asking the user."""
+        answer = messagebox.askyesno("Temizle", "Sabitlenmemiş tüm kayıtlar silinsin mi?")
+        if not answer:
+            return
+
+        self.history = clear_unpinned(self.history)
+        save_history(self.history)
+        self.refresh_list()
+        self.show_status("Sabitlenmemiş kayıtlar temizlendi")
+
+    # ------------------------------------------------------------------
+    # Status bar
+    # ------------------------------------------------------------------
+
+    def show_status(self, message):
+        """Show a short message in the status bar and clear it after 3 seconds."""
+        self.status_label.config(text=message)
+
+        # If an older message is still waiting to be cleared, cancel that timer.
+        if self.status_job is not None:
+            self.root.after_cancel(self.status_job)
+        self.status_job = self.root.after(STATUS_CLEAR_MS, self.clear_status)
+
+    def clear_status(self):
+        """Remove the text from the status bar."""
+        self.status_label.config(text="")
+        self.status_job = None
