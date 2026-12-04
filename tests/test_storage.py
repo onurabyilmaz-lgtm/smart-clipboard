@@ -1,0 +1,95 @@
+import os
+import tempfile
+
+from helpers import check
+
+import openpyxl
+import storage
+
+
+def test_add_and_duplicate():
+    """New records go to the top; copying the same text again moves it up."""
+    history = []
+    storage.add_entry(history, "a", "text")
+    storage.add_entry(history, "b", "text")
+    storage.add_entry(history, "a", "text")
+    check("duplicate moved to top, no new record", [e["text"] for e in history] == ["a", "b"])
+    check("record has 4 fields", sorted(history[0].keys()) == ["pinned", "text", "timestamp", "type"])
+
+
+def test_limit_keeps_pinned():
+    """Over MAX_ITEMS, the oldest UNPINNED record is removed, pinned ones stay."""
+    history = []
+    for number in range(storage.MAX_ITEMS):
+        storage.add_entry(history, str(number), "text")
+    storage.toggle_pin(history, len(history) - 1)  # pin the oldest ("0")
+    storage.add_entry(history, "new", "text")
+    texts = [e["text"] for e in history]
+    check("length stays at MAX_ITEMS", len(history) == storage.MAX_ITEMS)
+    check("pinned oldest record is kept", "0" in texts)
+    check("oldest unpinned record is removed", "1" not in texts)
+
+
+def test_pin_delete_clear():
+    """toggle_pin, delete_entry and clear_unpinned change the list correctly."""
+    history = []
+    for text in ["x", "y", "z"]:
+        storage.add_entry(history, text, "text")  # list is now z, y, x
+    storage.toggle_pin(history, 1)               # pin "y"
+    check("toggle_pin pins", history[1]["pinned"] is True)
+    storage.delete_entry(history, 0)             # delete "z"
+    check("delete_entry removes", [e["text"] for e in history] == ["y", "x"])
+    check("clear_unpinned keeps only pinned", [e["text"] for e in storage.clear_unpinned(history)] == ["y"])
+
+
+def test_save_and_load():
+    """Saved data loads back the same; missing or broken files give an empty list."""
+    # A temporary folder is used, so the real history.json is never touched.
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "history.json")
+        history = []
+        storage.add_entry(history, "İstanbul ışık", "text")
+        storage.save_history(history, path)
+        check("save + load returns the same data", storage.load_history(path) == history)
+        check("missing file -> empty list", storage.load_history(os.path.join(folder, "none.json")) == [])
+
+        broken = os.path.join(folder, "broken.json")
+        with open(broken, "w", encoding="utf-8") as file:
+            file.write("{ this is not json")
+        check("broken file -> empty list", storage.load_history(broken) == [])
+
+
+def test_count_by_type():
+    """count_by_type counts records for each type."""
+    history = []
+    storage.add_entry(history, "a", "text")
+    storage.add_entry(history, "b", "text")
+    storage.add_entry(history, "#fff", "color")
+    check("counts per type", storage.count_by_type(history) == {"color": 1, "text": 2})
+
+
+def test_excel_file():
+    """The Excel file has the 4 columns, Turkish text and limited column width."""
+    history = []
+    storage.add_entry(history, "x" * 200, "text")
+    storage.add_entry(history, "İstanbul", "text")
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "export.xlsx")
+        storage.export_to_excel(history, path)
+        sheet = openpyxl.load_workbook(path)["History"]
+
+    rows = list(sheet.values)
+    check("header row", rows[0] == ("text", "type", "timestamp", "pinned"))
+    check("Turkish text kept", rows[1][0] == "İstanbul")
+    check("column width is at most 60", sheet.column_dimensions["A"].width == storage.MAX_COLUMN_WIDTH)
+
+
+def run():
+    """Run all storage tests."""
+    test_add_and_duplicate()
+    test_limit_keeps_pinned()
+    test_pin_delete_clear()
+    test_save_and_load()
+    test_count_by_type()
+    test_excel_file()

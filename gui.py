@@ -1,6 +1,7 @@
+import os
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import pyperclip
 
@@ -12,6 +13,7 @@ from storage import (
     toggle_pin,
     delete_entry,
     clear_unpinned,
+    export_to_excel,
 )
 
 CHECK_INTERVAL_MS = 500  # how often the clipboard is checked
@@ -25,6 +27,15 @@ def turkish_lower(text):
     """Lowercase text with Turkish rules (İ -> i, I -> ı) before normal lower()."""
     # Python's lower() turns "I" into "i" and "İ" into "i̇", which is wrong for Turkish.
     return text.replace("İ", "i").replace("I", "ı").lower()
+
+
+def matches_search(query, text):
+    """Return True if query is found in text with Turkish OR normal lowercase rules."""
+    # Rule 1 (Turkish): "ışık" finds "IŞIK", "istanbul" finds "İstanbul".
+    if turkish_lower(query) in turkish_lower(text):
+        return True
+    # Rule 2 (normal/English): "gmail" finds "GMAIL", "import" finds "IMPORT".
+    return query.lower() in text.lower()
 
 
 class ClipboardApp:
@@ -116,6 +127,7 @@ class ClipboardApp:
         ttk.Button(button_frame, text="Sabitle / Kaldır", command=self.toggle_pin_selected).pack(side="left", padx=5)
         ttk.Button(button_frame, text="Sil", command=self.delete_selected).pack(side="left", padx=5)
         ttk.Button(button_frame, text="Temizle", command=self.clear_history).pack(side="left", padx=5)
+        ttk.Button(button_frame, text="Excel'e Aktar", command=self.export_excel).pack(side="right")
 
     def build_detail_panel(self):
         """Create the panel that shows the full text of the selected record."""
@@ -202,9 +214,8 @@ class ClipboardApp:
         if selected_type != ALL_TYPES and entry["type"] != selected_type:
             return False
 
-        # Search is not case-sensitive (with Turkish İ/I rules).
-        search_text = turkish_lower(self.search_var.get().strip())
-        return search_text in turkish_lower(entry["text"])
+        # Search is not case-sensitive (Turkish and normal rules, see matches_search).
+        return matches_search(self.search_var.get().strip(), entry["text"])
 
     def on_filter_change(self, *args):
         """Redraw the list when the search text or the type filter changes."""
@@ -344,6 +355,30 @@ class ClipboardApp:
         save_history(self.history)
         self.refresh_list()
         self.show_status("Sabitlenmemiş kayıtlar temizlendi")
+
+    def export_excel(self):
+        """Ask for a file name and save the whole history as an Excel file."""
+        if not self.history:
+            self.show_status("Aktarılacak kayıt yok")
+            return
+
+        path = filedialog.asksaveasfilename(
+            title="Excel'e Aktar",
+            defaultextension=".xlsx",
+            filetypes=[("Excel dosyası", "*.xlsx")],
+            initialfile="pano_gecmisi.xlsx",
+        )
+        if not path:
+            return  # the user pressed Cancel
+
+        try:
+            export_to_excel(self.history, path)
+        except PermissionError:
+            # Usually happens when the same file is already open in Excel.
+            messagebox.showerror("Hata", "Dosya kaydedilemedi. Excel'de açıksa kapatıp tekrar dene.")
+            return
+
+        self.show_status(f"Excel'e aktarıldı: {os.path.basename(path)}")
 
     # ------------------------------------------------------------------
     # Status bar

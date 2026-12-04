@@ -1,0 +1,43 @@
+import os
+
+import helpers  # sets up the import path, must come first
+import pyperclip
+import storage
+
+import test_detector
+import test_storage
+import test_search
+import test_gui
+
+
+def file_state(path):
+    """Return (exists, modified time) of a file, to see later if it was changed."""
+    if os.path.exists(path):
+        return True, os.path.getmtime(path)
+    return False, None
+
+
+def main():
+    """Run every test file, restore the clipboard and print the totals."""
+    old_clipboard = pyperclip.paste()
+    history_before = file_state(storage.HISTORY_FILE)
+
+    try:
+        for module in (test_detector, test_storage, test_search, test_gui):
+            print(f"\n== {module.__name__} ==")
+            module.run()
+    finally:
+        # Put back what was on the clipboard before the tests.
+        pyperclip.copy(old_clipboard)
+
+    print("\n== safety ==")
+    helpers.check("clipboard restored", pyperclip.paste() == old_clipboard)
+    helpers.check("real history.json not changed", file_state(storage.HISTORY_FILE) == history_before)
+
+    passed = helpers.results["passed"]
+    failed = helpers.results["failed"]
+    print(f"\nTOTAL: {passed} passed, {failed} failed")
+
+
+if __name__ == "__main__":
+    main()
