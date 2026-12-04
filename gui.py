@@ -32,7 +32,7 @@ BAR_COLOR = "#257de0"
 TEXT_COLOR = "#191919"
 TEXT_COLOR_LIGHT = "#666666"
 ALL_TYPES = "Tümü"
-TYPE_CHOICES = [ALL_TYPES, "url", "email", "color", "phone", "code", "text"]
+TYPE_CHOICES = [ALL_TYPES, "url", "email", "color", "iban", "phone", "code", "text"]
 
 
 def turkish_lower(text):

@@ -12,9 +12,14 @@ def test_detect_types():
         ("#ff8800", "color"),
         ("#FFF", "color"),
         ("#ggg", "text"),
+        ("TR33 0006 1005 1978 6457 8413 26", "iban"),
+        ("tr330006100519786457841326", "iban"),
         ("+90 532 123 45 67", "phone"),
         ("(0212) 555-12-34", "phone"),
         ("05321234567", "phone"),
+        ("Tel: 0532 123 45 67", "phone"),
+        ("Tel : +90 532 123 45 67", "phone"),
+        ("Telefon: (0212) 555-12-34", "phone"),
         ("def topla(a, b):\n    return a + b", "code"),
         ("int x = 5;", "code"),
         ("<div>Merhaba</div>", "code"),
@@ -28,9 +33,16 @@ def test_detect_types():
 
 
 def test_not_phone():
-    """Dates and short numbers must not be detected as phone numbers."""
+    """Dates, short numbers and plain text with 'Telefon' must not be phone numbers."""
     check("'2026-12-04' is text, not phone", detect_type("2026-12-04") == "text")
     check("'12345' is text, not phone", detect_type("12345") == "text")
+    check("'Telefon numaram yok' is text, not phone", detect_type("Telefon numaram yok") == "text")
+
+
+def test_invalid_iban():
+    """23-digit IBAN and 24 digits without TR must not be detected as iban."""
+    check("23-digit IBAN is text", detect_type("TR33 0006 1005 1978 6457 8413 2") == "text")
+    check("24 digits without TR is not iban", detect_type("330006100519786457841326") != "iban")
 
 
 def test_not_code():
@@ -42,4 +54,5 @@ def run():
     """Run all detector tests."""
     test_detect_types()
     test_not_phone()
+    test_invalid_iban()
     test_not_code()

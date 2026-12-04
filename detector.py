@@ -7,7 +7,11 @@ PATTERNS = [
     ("color", re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")),
 ]
 
-# Phone: only digits, spaces, +, -, ( and ) are allowed.
+# Turkish IBAN: "TR" (case-insensitive) followed by 24 digits, optional spaces.
+IBAN_PATTERN = re.compile(r"^tr(?:\s*\d){24}$", re.IGNORECASE)
+
+# Phone: optional "Tel:" / "Telefon:" prefix, then digits, spaces, +, -, ( and ).
+PHONE_PREFIX = re.compile(r"^(?:telefon|tel)\s*:\s*", re.IGNORECASE)
 PHONE_CHARS = re.compile(r"^[\d\s+()-]+$")
 
 # Code: typical keywords or symbols that appear in source code.
@@ -23,7 +27,8 @@ CODE_PATTERN = re.compile(
 
 
 def is_phone(text):
-    """Return True if text has only phone characters and at least 10 digits."""
+    """Return True if text (after optional Tel/Telefon prefix) has only phone characters and at least 10 digits."""
+    text = PHONE_PREFIX.sub("", text).strip()
     if not PHONE_CHARS.match(text):
         return False
     digits = re.findall(r"\d", text)
@@ -37,6 +42,9 @@ def detect_type(text):
     for item_type, pattern in PATTERNS:
         if pattern.match(text):
             return item_type
+
+    if IBAN_PATTERN.match(text):
+        return "iban"
 
     if is_phone(text):
         return "phone"
@@ -56,9 +64,17 @@ def run_self_test():
         ("#ff8800", "color"),
         ("#FFF", "color"),
         ("#ggg", "text"),
+        ("TR33 0006 1005 1978 6457 8413 26", "iban"),
+        ("tr330006100519786457841326", "iban"),
+        ("TR33 0006 1005 1978 6457 8413 2", "text"),
+        ("330006100519786457841326", "phone"),
         ("+90 532 123 45 67", "phone"),
         ("(0212) 555-12-34", "phone"),
         ("05321234567", "phone"),
+        ("Tel: 0532 123 45 67", "phone"),
+        ("Tel : +90 532 123 45 67", "phone"),
+        ("Telefon: (0212) 555-12-34", "phone"),
+        ("Telefon numaram yok", "text"),
         ("2026-12-04", "text"),
         ("12345", "text"),
         ("def topla(a, b):\n    return a + b", "code"),
