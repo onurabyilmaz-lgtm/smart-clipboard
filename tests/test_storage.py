@@ -17,6 +17,17 @@ def test_add_and_duplicate():
     check("record has 4 fields", sorted(history[0].keys()) == ["pinned", "text", "timestamp", "type"])
 
 
+def test_title_kept_on_duplicate():
+    """A downloaded page title stays in the record when the same URL is copied again."""
+    history = []
+    storage.add_entry(history, "https://python.org", "url")
+    history[0]["title"] = "Python"
+    storage.add_entry(history, "başka metin", "text")
+    storage.add_entry(history, "https://python.org", "url")
+    check("title kept after copying the URL again", history[0].get("title") == "Python")
+    check("record without title has no title field", "title" not in history[1])
+
+
 def test_limit_keeps_pinned():
     """Over MAX_ITEMS, the oldest UNPINNED record is removed, pinned ones stay."""
     history = []
@@ -73,6 +84,7 @@ def test_excel_file():
     history = []
     storage.add_entry(history, "x" * 200, "text")
     storage.add_entry(history, "İstanbul", "text")
+    history[0]["title"] = "Sayfa başlığı"  # the title must NOT become a 5th column
 
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "export.xlsx")
@@ -88,6 +100,7 @@ def test_excel_file():
 def run():
     """Run all storage tests."""
     test_add_and_duplicate()
+    test_title_kept_on_duplicate()
     test_limit_keeps_pinned()
     test_pin_delete_clear()
     test_save_and_load()

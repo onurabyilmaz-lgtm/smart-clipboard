@@ -10,7 +10,7 @@ def version_numbers(text):
 
 
 def test_requirements_minimums():
-    """requirements.txt gives a >= minimum for the 4 packages, and the installed versions meet it."""
+    """requirements.txt gives a >= minimum for the 6 packages, and the installed versions meet it."""
     path = os.path.join(PROJECT_DIR, "requirements.txt")
     with open(path, encoding="utf-8") as file:
         lines = [line.strip() for line in file if line.strip()]
@@ -23,7 +23,8 @@ def test_requirements_minimums():
         installed = version(name)
         check(f"{name} {installed} is at least {minimum}", version_numbers(installed) >= version_numbers(minimum))
 
-    check("exactly the 4 project packages", sorted(names) == ["matplotlib", "openpyxl", "pandas", "pyperclip"])
+    expected = ["beautifulsoup4", "matplotlib", "openpyxl", "pandas", "pyperclip", "requests"]
+    check("exactly the 6 project packages", sorted(names) == expected)
 
 
 def run():

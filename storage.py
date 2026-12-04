@@ -48,6 +48,9 @@ def add_entry(history, text, item_type):
             old_entry = history.pop(index)
             new_entry = create_entry(text, item_type)
             new_entry["pinned"] = old_entry["pinned"]
+            # Keep the downloaded page title, so it is not downloaded again.
+            if "title" in old_entry:
+                new_entry["title"] = old_entry["title"]
             history.insert(0, new_entry)
             return
 

@@ -8,7 +8,9 @@ from helpers import PROJECT_DIR, check, close_window, pump, wait_until
 
 import openpyxl
 import pyperclip
+import requests
 import gui
+from scraper import TitleError
 
 # Things the fake dialogs and browser remember, so the tests can check them.
 # "export_choice" is the fake answer to "only visible records?" (True/False/None).
@@ -125,6 +127,87 @@ def test_detail_panel():
         select(app, 2)
         check("invalid color: box hidden, no crash", not app.color_box.winfo_ismapped())
     finally:
+        close_window(root)
+
+
+def fake_fetch(answer, calls):
+    """Return a fake fetch_title that remembers each URL and returns or raises answer."""
+    def fetch(url):
+        calls.append(url)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    return fetch
+
+
+def test_title_button():
+    """"Başlığı getir": only for URLs, saves and shows the title, errors only change the status bar."""
+    real_fetch = gui.fetch_title
+    calls = []
+    root, app = make_app()
+    try:
+        check("title: button disabled without selection", str(app.title_button.cget("state")) == "disabled")
+        select(app, 1)
+        check("title: button disabled for colors", str(app.title_button.cget("state")) == "disabled")
+        app.fetch_selected_title()
+        check("title: non-URL asks for a URL", status(app) == "Önce bir URL kaydı seç")
+
+        select(app, 0)
+        check("title: button enabled for URLs", str(app.title_button.cget("state")) == "normal")
+        check("title: no title line at the start", not app.title_label.winfo_ismapped())
+
+        # Error cases: the app does not crash, shows a message and saves nothing.
+        connect_timeout = requests.exceptions.ConnectTimeout("connect timeout")
+        not_found = requests.HTTPError("404", response=type("R", (), {"status_code": 404})())
+        errors = [
+            (requests.ConnectionError("no internet"), "Bağlantı kurulamadı"),
+            (requests.Timeout("read timeout"), "Zaman aşımı"),
+            (connect_timeout, "Zaman aşımı"),  # is also a ConnectionError
+            (not_found, "(404)"),
+            (TitleError("Sayfada başlık bulunamadı"), "Sayfada başlık bulunamadı"),
+            (TitleError("Bu adres bir HTML sayfası değil"), "HTML sayfası değil"),
+            (requests.exceptions.InvalidURL("bad url"), "Başlık alınamadı"),
+        ]
+        saved_before = len(fake["saved"])
+        for error, message in errors:
+            gui.fetch_title = fake_fetch(error, calls)
+            app.fetch_selected_title()
+            check(f"title error {type(error).__name__}: '{message}' in status", message in status(app))
+        check("title errors: nothing saved", len(fake["saved"]) == saved_before)
+        check("title errors: no title in the record", "title" not in app.history[0])
+        check("title errors: normal cursor again", app.root.cget("cursor") == "")
+
+        # Success: title saved in the record and shown above the text.
+        gui.fetch_title = fake_fetch("Örnek Site", calls)
+        app.fetch_selected_title()
+        pump(root, 0.1)
+        check("title: fetched with the record's URL", calls[-1] == "https://example.com")
+        check("title: saved in the record", app.history[0]["title"] == "Örnek Site")
+        check("title: history saved", len(fake["saved"]) == saved_before + 1)
+        check("title: status message", status(app) == "Başlık getirildi")
+        check("title: line shown", app.title_label.winfo_ismapped())
+        check("title: line text", app.title_label.cget("text") == "Başlık: Örnek Site")
+        check("title: detail text unchanged", app.detail_text.get("1.0", "end-1c") == "https://example.com")
+
+        # Second press: no new download.
+        count = len(calls)
+        app.fetch_selected_title()
+        check("title: not downloaded again", len(calls) == count)
+        check("title: 'already saved' message", status(app) == "Başlık zaten kayıtlı")
+
+        # Other record hides the line; coming back shows it again ABOVE the text.
+        select(app, 3)
+        check("title: hidden for a record without title", not app.title_label.winfo_ismapped())
+        select(app, 0)
+        check("title: shown again", app.title_label.winfo_ismapped())
+        check("title: above the text", app.title_label.winfo_y() < app.detail_text.winfo_y())
+
+        # A very long title is cut, but the full title is kept in the record.
+        app.history[0]["title"] = "u" * 200
+        app.show_details(app.history[0])
+        check("title: long title cut", app.title_label.cget("text") == "Başlık: " + "u" * gui.TITLE_LENGTH + "...")
+    finally:
+        gui.fetch_title = real_fetch
         close_window(root)
 
 
@@ -494,6 +577,7 @@ def run():
     test_make_preview()
     test_buttons_without_selection()
     test_detail_panel()
+    test_title_button()
     test_shortcuts_and_copy()
     test_pin_and_clear()
     test_selection_kept_after_new_copy()

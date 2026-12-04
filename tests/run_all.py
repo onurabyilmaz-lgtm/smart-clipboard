@@ -5,6 +5,7 @@ import pyperclip
 import storage
 
 import test_detector
+import test_scraper
 import test_storage
 import test_search
 import test_gui
@@ -24,7 +25,7 @@ def main():
     history_before = file_state(storage.HISTORY_FILE)
 
     try:
-        for module in (test_detector, test_storage, test_search, test_gui, test_project):
+        for module in (test_detector, test_scraper, test_storage, test_search, test_gui, test_project):
             print(f"\n== {module.__name__} ==")
             module.run()
     finally:

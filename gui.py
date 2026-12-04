@@ -4,10 +4,12 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import pyperclip
+import requests
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
 from detector import detect_type
+from scraper import TitleError, fetch_title, normalize_url
 from storage import (
     load_history,
     save_history,
@@ -22,6 +24,7 @@ from storage import (
 CHECK_INTERVAL_MS = 500  # how often the clipboard is checked
 STATUS_CLEAR_MS = 3000   # how long a status message stays visible
 PREVIEW_LENGTH = 60
+TITLE_LENGTH = 80        # longer page titles are cut in the detail panel
 MAX_TEXT_LENGTH = 10000  # longer clipboard texts are not saved
 MIN_WIDTH = 760          # smallest window size, so buttons and details stay visible
 MIN_HEIGHT = 480
@@ -164,16 +167,23 @@ class ClipboardApp:
         self.detail_frame = ttk.LabelFrame(self.root, text="Detay", padding=6)
         self.detail_frame.pack(side="bottom", fill="x", padx=10, pady=(0, 10))
 
-        # Right side: color box (only for colors) and "open in browser" button.
+        # Right side: URL buttons and the color box (only for colors).
         side_frame = ttk.Frame(self.detail_frame)
         side_frame.pack(side="right", fill="y", padx=(6, 0))
 
         self.open_button = ttk.Button(side_frame, text="Tarayıcıda aç", command=self.open_url, state="disabled")
-        self.open_button.pack(side="top")
+        self.open_button.pack(side="top", fill="x")
+
+        self.title_button = ttk.Button(side_frame, text="Başlığı getir", command=self.fetch_selected_title,
+                                       state="disabled")
+        self.title_button.pack(side="top", fill="x", pady=(4, 0))
 
         # A plain tk.Label is used because ttk widgets do not accept a "bg" color.
         self.color_box = tk.Label(side_frame, width=8, height=2, relief="solid", borderwidth=1)
         # The color box is hidden at the start; show_details() packs it when needed.
+
+        # Page title of a URL ("Başlık: ..."), shown above the text only when known.
+        self.title_label = ttk.Label(self.detail_frame, text="", anchor="w")
 
         # Left side: read-only text area with the full content.
         self.detail_text = tk.Text(self.detail_frame, height=5, wrap="word", state="disabled")
@@ -295,7 +305,7 @@ class ClipboardApp:
             self.show_details(entry)
 
     def show_details(self, entry):
-        """Fill the detail panel with the full text, color box and URL button."""
+        """Fill the detail panel with the full text, color box, page title and URL buttons."""
         self.set_detail_text(entry["text"])
 
         # Color box: only for colors. An invalid color must not crash the app.
@@ -307,17 +317,36 @@ class ClipboardApp:
             except tk.TclError:
                 pass
 
-        # "Open in browser" button: only active for URLs.
+        # Page title: old records may not have the "title" field, so get() is used.
+        self.show_title(entry.get("title"))
+
+        # "Open in browser" and "Get title" buttons: only active for URLs.
         if entry["type"] == "url":
             self.open_button.config(state="normal")
+            self.title_button.config(state="normal")
         else:
             self.open_button.config(state="disabled")
+            self.title_button.config(state="disabled")
 
     def clear_details(self):
         """Empty the detail panel when no record is selected."""
         self.set_detail_text("")
         self.color_box.pack_forget()
+        self.show_title(None)
         self.open_button.config(state="disabled")
+        self.title_button.config(state="disabled")
+
+    def show_title(self, title):
+        """Show "Başlık: ..." above the text, or hide the line if title is None."""
+        if not title:
+            self.title_label.pack_forget()
+            return
+
+        if len(title) > TITLE_LENGTH:
+            title = title[:TITLE_LENGTH] + "..."
+        self.title_label.config(text=f"Başlık: {title}")
+        # before=... keeps the label above the text, even when it is packed again later.
+        self.title_label.pack(side="top", fill="x", pady=(0, 4), before=self.detail_text)
 
     def set_detail_text(self, text):
         """Put text into the read-only Text widget."""
@@ -333,11 +362,54 @@ class ClipboardApp:
             self.show_status("Önce bir URL kaydı seç")
             return
 
-        url = entry["text"].strip()
-        if url.lower().startswith("www."):
-            url = "https://" + url
-        webbrowser.open(url)
+        webbrowser.open(normalize_url(entry["text"]))
         self.show_status("Tarayıcıda açıldı")
+
+    def fetch_selected_title(self):
+        """Download the title of the selected URL, save it in the record and show it."""
+        entry = self.get_selected_entry()
+        if entry is None or entry["type"] != "url":
+            self.show_status("Önce bir URL kaydı seç")
+            return
+
+        # The title was downloaded before: no need to download it again.
+        if entry.get("title"):
+            self.show_title(entry["title"])
+            self.show_status("Başlık zaten kayıtlı")
+            return
+
+        # No threads: the window waits while the page downloads (max ~5 seconds).
+        # So show a message and a busy cursor first, and draw them right now.
+        self.status_label.config(text="Başlık getiriliyor...")
+        self.root.config(cursor="watch")
+        self.root.update_idletasks()
+
+        try:
+            title = fetch_title(entry["text"])
+        except requests.Timeout:
+            # Checked before ConnectionError: a connect timeout is both kinds.
+            self.show_status("Zaman aşımı: site 5 saniyede cevap vermedi")
+            return
+        except requests.ConnectionError:
+            self.show_status("Bağlantı kurulamadı (internet yok veya site bulunamadı)")
+            return
+        except requests.HTTPError as error:
+            self.show_status(f"Sayfa hata verdi ({error.response.status_code})")
+            return
+        except TitleError as error:
+            self.show_status(str(error))  # "not HTML" or "no title"
+            return
+        except (requests.RequestException, ValueError):
+            # Any other problem, for example an address that is not a valid URL.
+            self.show_status("Başlık alınamadı")
+            return
+        finally:
+            self.root.config(cursor="")  # runs in every case, also after return
+
+        entry["title"] = title
+        save_history(self.history)
+        self.show_title(title)
+        self.show_status("Başlık getirildi")
 
     # ------------------------------------------------------------------
     # Button actions
