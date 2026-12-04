@@ -17,6 +17,14 @@ from storage import (
 CHECK_INTERVAL_MS = 500  # how often the clipboard is checked
 STATUS_CLEAR_MS = 3000   # how long a status message stays visible
 PREVIEW_LENGTH = 60
+ALL_TYPES = "Tümü"
+TYPE_CHOICES = [ALL_TYPES, "url", "email", "color", "phone", "code", "text"]
+
+
+def turkish_lower(text):
+    """Lowercase text with Turkish rules (İ -> i, I -> ı) before normal lower()."""
+    # Python's lower() turns "I" into "i" and "İ" into "i̇", which is wrong for Turkish.
+    return text.replace("İ", "i").replace("I", "ı").lower()
 
 
 class ClipboardApp:
@@ -38,18 +46,42 @@ class ClipboardApp:
     # ------------------------------------------------------------------
 
     def build_widgets(self):
-        """Create the status bar, history table, buttons and detail panel."""
+        """Create the status bar, search bar, history table, buttons and detail panel."""
         # Status bar is packed first with side="bottom" so it stays at the very bottom.
         self.status_label = ttk.Label(self.root, text="", relief="sunken", anchor="w", padding=(6, 2))
         self.status_label.pack(side="bottom", fill="x")
 
+        self.build_search_bar()
         self.build_table()
         self.build_buttons()
         self.build_detail_panel()
 
+    def build_search_bar(self):
+        """Create the search box, the type filter and the record counter."""
+        search_frame = ttk.Frame(self.root, padding=(10, 10, 10, 0))
+        search_frame.pack(fill="x")
+
+        ttk.Label(search_frame, text="Ara:").pack(side="left")
+        self.search_var = tk.StringVar()
+        # Every time the text changes, the list is filtered again.
+        self.search_var.trace_add("write", self.on_filter_change)
+        search_entry = ttk.Entry(search_frame, textvariable=self.search_var, width=30)
+        search_entry.pack(side="left", padx=(5, 15))
+
+        ttk.Label(search_frame, text="Tür:").pack(side="left")
+        self.type_var = tk.StringVar(value=ALL_TYPES)
+        type_box = ttk.Combobox(search_frame, textvariable=self.type_var, values=TYPE_CHOICES,
+                                state="readonly", width=10)
+        type_box.pack(side="left", padx=5)
+        type_box.bind("<<ComboboxSelected>>", self.on_filter_change)
+
+        # Shows how many records are visible, e.g. "3 / 10 kayıt".
+        self.count_label = ttk.Label(search_frame, text="")
+        self.count_label.pack(side="right")
+
     def build_table(self):
         """Create the history table (Treeview) with a scrollbar and key bindings."""
-        list_frame = ttk.Frame(self.root, padding=(10, 10, 10, 0))
+        list_frame = ttk.Frame(self.root, padding=(10, 6, 10, 0))
         list_frame.pack(fill="both", expand=True)
 
         columns = ("pin", "time", "type", "preview")
@@ -134,11 +166,15 @@ class ClipboardApp:
         self.root.after(CHECK_INTERVAL_MS, self.check_clipboard)
 
     def refresh_list(self, selected_entry=None):
-        """Redraw the table (pinned first) and select selected_entry again if given."""
+        """Redraw the table (pinned first, filtered) and select selected_entry again if given."""
         self.tree.delete(*self.tree.get_children())
 
-        pinned = [i for i, entry in enumerate(self.history) if entry["pinned"]]
-        others = [i for i, entry in enumerate(self.history) if not entry["pinned"]]
+        # Only the records that match the search box and the type filter.
+        visible = [i for i, entry in enumerate(self.history) if self.matches_filter(entry)]
+        pinned = [i for i in visible if self.history[i]["pinned"]]
+        others = [i for i in visible if not self.history[i]["pinned"]]
+
+        self.count_label.config(text=f"{len(visible)} / {len(self.history)} kayıt")
 
         for index in pinned + others:
             entry = self.history[index]
@@ -148,13 +184,31 @@ class ClipboardApp:
             self.tree.insert("", "end", iid=str(index), values=values)
 
         # Indexes may have changed, so find the selected record again.
+        # It is selected only if it still exists AND is visible after filtering.
+        new_id = None
         if selected_entry is not None and selected_entry in self.history:
             new_id = str(self.history.index(selected_entry))
+
+        if new_id is not None and self.tree.exists(new_id):
             self.tree.selection_set(new_id)
             self.tree.see(new_id)
             self.show_details(selected_entry)
         else:
             self.clear_details()
+
+    def matches_filter(self, entry):
+        """Return True if the record fits the search text and the selected type."""
+        selected_type = self.type_var.get()
+        if selected_type != ALL_TYPES and entry["type"] != selected_type:
+            return False
+
+        # Search is not case-sensitive (with Turkish İ/I rules).
+        search_text = turkish_lower(self.search_var.get().strip())
+        return search_text in turkish_lower(entry["text"])
+
+    def on_filter_change(self, *args):
+        """Redraw the list when the search text or the type filter changes."""
+        self.refresh_list(self.get_selected_entry())
 
     def make_preview(self, text):
         """Return the first line of the text, cut to PREVIEW_LENGTH characters."""
