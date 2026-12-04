@@ -402,6 +402,15 @@ def test_stats_chart():
         check("biggest bar (color = 2) is on top", labels[-1] == "color" and widths[-1] == 2)
         check("title shows the total", "toplam 5" in chart.get_title(loc="left"))
 
+        radios = [w for w in windows[0].winfo_children()[0].winfo_children() if w.winfo_class() == "TRadiobutton"]
+        check("two chart mode radiobuttons", len(radios) == 2)
+        radios[1].invoke()
+        pump(root, 0.1)
+        windows_after = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+        check("switching chart stays in same window", len(windows_after) == 1)
+        day_chart = figure.axes[0]
+        check("7-day chart has 7 bars", len(day_chart.patches) == 7)
+
         app.history = []
         check("empty history: no window", app.show_stats() is None)
         check("empty history: message shown", status(app) == "Grafik için kayıt yok")

@@ -1,6 +1,6 @@
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pandas as pd
 from openpyxl.utils import get_column_letter
@@ -88,6 +88,9 @@ def clear_unpinned(history):
     return [entry for entry in history if entry["pinned"]]
 
 
+DAY_NAMES = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
+
+
 def count_by_type(history):
     """Count how many records there are for each type."""
     counts = {}
@@ -95,6 +98,23 @@ def count_by_type(history):
         item_type = entry["type"]
         counts[item_type] = counts.get(item_type, 0) + 1
     return counts
+
+
+def count_by_day(history, days=7, today=None):
+    """Return a list of (day_label, count) pairs for the last `days` days including today."""
+    end_day = today or datetime.now().date()
+    date_list = [end_day - timedelta(days=offset) for offset in range(days - 1, -1, -1)]
+    counts = {day: 0 for day in date_list}
+
+    for entry in history:
+        try:
+            entry_date = datetime.strptime(entry["timestamp"], "%Y-%m-%d %H:%M:%S").date()
+        except (ValueError, KeyError, TypeError):
+            continue
+        if entry_date in counts:
+            counts[entry_date] += 1
+
+    return [(f"{DAY_NAMES[day.weekday()]} {day.strftime('%d.%m')}", counts[day]) for day in date_list]
 
 
 def export_to_excel(history, path):

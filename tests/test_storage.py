@@ -1,5 +1,6 @@
 import os
 import tempfile
+from datetime import date
 
 from helpers import check
 
@@ -79,6 +80,28 @@ def test_count_by_type():
     check("counts per type", storage.count_by_type(history) == {"color": 1, "text": 2})
 
 
+def test_count_by_day():
+    """count_by_day counts records per day for the last 7 days, ignoring older ones."""
+    today = date(2026, 12, 4)
+    empty_result = storage.count_by_day([], days=7, today=today)
+    check("empty history gives 7 days", len(empty_result) == 7)
+    check("empty history has all zeros", all(count == 0 for _, count in empty_result))
+    check("first day label format", empty_result[0][0] == "Cmt 28.11")
+    check("today label format", empty_result[-1][0] == "Cum 04.12")
+
+    history = [
+        {"text": "old", "type": "text", "timestamp": "2026-11-27 10:00:00", "pinned": False},
+        {"text": "mid1", "type": "text", "timestamp": "2026-12-01 09:00:00", "pinned": False},
+        {"text": "mid2", "type": "text", "timestamp": "2026-12-01 18:30:00", "pinned": False},
+        {"text": "now", "type": "text", "timestamp": "2026-12-04 12:00:00", "pinned": False},
+    ]
+    counts = dict(storage.count_by_day(history, days=7, today=today))
+    check("older than 7 days ignored", sum(counts.values()) == 3)
+    check("multiple records on same day", counts["Sal 01.12"] == 2)
+    check("today has 1 record", counts["Cum 04.12"] == 1)
+    check("day with no records is 0", counts["Çar 02.12"] == 0)
+
+
 def test_excel_file():
     """The Excel file has the 4 columns, Turkish text and limited column width."""
     history = []
@@ -105,4 +128,5 @@ def run():
     test_pin_delete_clear()
     test_save_and_load()
     test_count_by_type()
+    test_count_by_day()
     test_excel_file()
