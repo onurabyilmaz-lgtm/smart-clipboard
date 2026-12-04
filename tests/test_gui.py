@@ -293,6 +293,34 @@ def test_excel_button():
         folder.cleanup()
 
 
+# ----------------------------------------------------------------------
+# Step 7: statistics chart
+# ----------------------------------------------------------------------
+
+def test_stats_chart():
+    """The chart window opens with one bar per type, biggest on top; empty history is handled."""
+    root, app = make_app()
+    try:
+        figure = app.show_stats()
+        pump(root, 0.2)
+        windows = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+        check("stats window opened", len(windows) == 1)
+
+        chart = figure.axes[0]
+        labels = [label.get_text() for label in chart.get_yticklabels()]
+        widths = [bar.get_width() for bar in chart.patches]
+        # Sample history: color 2, url 1, text 1, code 1 -> 4 bars.
+        check("one bar per type", len(chart.patches) == 4)
+        check("biggest bar (color = 2) is on top", labels[-1] == "color" and widths[-1] == 2)
+        check("title shows the total", "toplam 5" in chart.get_title(loc="left"))
+
+        app.history = []
+        check("empty history: no window", app.show_stats() is None)
+        check("empty history: message shown", status(app) == "Grafik için kayıt yok")
+    finally:
+        close_window(root)
+
+
 def run():
     """Run all GUI tests."""
     use_fakes()
@@ -308,3 +336,4 @@ def run():
     test_filter_hides_selection()
     test_turkish_search_box()
     test_excel_button()
+    test_stats_chart()

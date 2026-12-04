@@ -4,6 +4,8 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import pyperclip
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
 
 from detector import detect_type
 from storage import (
@@ -13,12 +15,18 @@ from storage import (
     toggle_pin,
     delete_entry,
     clear_unpinned,
+    count_by_type,
     export_to_excel,
 )
 
 CHECK_INTERVAL_MS = 500  # how often the clipboard is checked
 STATUS_CLEAR_MS = 3000   # how long a status message stays visible
 PREVIEW_LENGTH = 60
+
+# Chart colors: one blue for the bars, dark/grey for the text.
+BAR_COLOR = "#257de0"
+TEXT_COLOR = "#191919"
+TEXT_COLOR_LIGHT = "#666666"
 ALL_TYPES = "Tümü"
 TYPE_CHOICES = [ALL_TYPES, "url", "email", "color", "phone", "code", "text"]
 
@@ -128,6 +136,7 @@ class ClipboardApp:
         ttk.Button(button_frame, text="Sil", command=self.delete_selected).pack(side="left", padx=5)
         ttk.Button(button_frame, text="Temizle", command=self.clear_history).pack(side="left", padx=5)
         ttk.Button(button_frame, text="Excel'e Aktar", command=self.export_excel).pack(side="right")
+        ttk.Button(button_frame, text="İstatistik", command=self.show_stats).pack(side="right", padx=5)
 
     def build_detail_panel(self):
         """Create the panel that shows the full text of the selected record."""
@@ -379,6 +388,41 @@ class ClipboardApp:
             return
 
         self.show_status(f"Excel'e aktarıldı: {os.path.basename(path)}")
+
+    def show_stats(self):
+        """Open a window with a bar chart of how many records each type has, and return the figure."""
+        counts = count_by_type(self.history)
+        if not counts:
+            self.show_status("Grafik için kayıt yok")
+            return None
+
+        # Sort from small to big: barh draws from the bottom, so the biggest bar is on top.
+        types = sorted(counts, key=counts.get)
+        values = [counts[item_type] for item_type in types]
+
+        window = tk.Toplevel(self.root)
+        window.title("İstatistik")
+
+        figure = Figure(figsize=(5.5, 3.5), dpi=100)
+        chart = figure.add_subplot()
+        bars = chart.barh(types, values, height=0.6, color=BAR_COLOR)
+
+        # Write each number at the end of its bar, so the x axis is not needed.
+        chart.bar_label(bars, padding=4, color=TEXT_COLOR)
+        chart.set_xticks([])
+        chart.spines[["top", "right", "bottom"]].set_visible(False)
+        chart.spines["left"].set_color(TEXT_COLOR_LIGHT)
+        chart.tick_params(axis="y", length=0, colors=TEXT_COLOR)
+        chart.margins(x=0.12)  # leave room for the numbers on the right
+        chart.set_title(f"Türlere göre kayıt sayısı (toplam {len(self.history)})",
+                        loc="left", color=TEXT_COLOR)
+        figure.tight_layout()
+
+        # Put the matplotlib figure inside the Tkinter window.
+        canvas = FigureCanvasTkAgg(figure, master=window)
+        canvas.draw()
+        canvas.get_tk_widget().pack(fill="both", expand=True)
+        return figure
 
     # ------------------------------------------------------------------
     # Status bar
