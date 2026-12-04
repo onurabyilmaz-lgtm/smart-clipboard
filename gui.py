@@ -16,6 +16,7 @@ from storage import (
     delete_entry,
     clear_unpinned,
     count_by_type,
+    count_by_day,
     export_to_excel,
 )
 
@@ -441,38 +442,68 @@ class ClipboardApp:
         self.show_status(f"Excel'e aktarıldı ({len(records)} kayıt): {os.path.basename(path)}")
 
     def show_stats(self):
-        """Open a window with a bar chart of how many records each type has, and return the figure."""
+        """Open a window with switchable charts (by type or last 7 days), and return the figure."""
         counts = count_by_type(self.history)
         if not counts:
             self.show_status("Grafik için kayıt yok")
             return None
 
-        # Sort from small to big: barh draws from the bottom, so the biggest bar is on top.
-        types = sorted(counts, key=counts.get)
-        values = [counts[item_type] for item_type in types]
-
         window = tk.Toplevel(self.root)
         window.title("İstatistik")
 
+        chart_mode = tk.StringVar(value="types")
+        options_frame = ttk.Frame(window, padding=(10, 8, 10, 0))
+        options_frame.pack(fill="x")
+
         figure = Figure(figsize=(5.5, 3.5), dpi=100)
-        chart = figure.add_subplot()
-        bars = chart.barh(types, values, height=0.6, color=BAR_COLOR)
-
-        # Write each number at the end of its bar, so the x axis is not needed.
-        chart.bar_label(bars, padding=4, color=TEXT_COLOR)
-        chart.set_xticks([])
-        chart.spines[["top", "right", "bottom"]].set_visible(False)
-        chart.spines["left"].set_color(TEXT_COLOR_LIGHT)
-        chart.tick_params(axis="y", length=0, colors=TEXT_COLOR)
-        chart.margins(x=0.12)  # leave room for the numbers on the right
-        chart.set_title(f"Türlere göre kayıt sayısı (toplam {len(self.history)})",
-                        loc="left", color=TEXT_COLOR)
-        figure.tight_layout()
-
-        # Put the matplotlib figure inside the Tkinter window.
         canvas = FigureCanvasTkAgg(figure, master=window)
-        canvas.draw()
+
+        def draw_chart():
+            """Clear the figure and redraw the selected statistics chart."""
+            figure.clear()
+            chart = figure.add_subplot()
+
+            if chart_mode.get() == "types":
+                type_counts = count_by_type(self.history)
+                # Sort from small to big: barh draws from the bottom, so the biggest bar is on top.
+                types = sorted(type_counts, key=type_counts.get)
+                values = [type_counts[item_type] for item_type in types]
+                bars = chart.barh(types, values, height=0.6, color=BAR_COLOR)
+
+                # Write each number at the end of its bar, so the x axis is not needed.
+                chart.bar_label(bars, padding=4, color=TEXT_COLOR)
+                chart.set_xticks([])
+                chart.spines[["top", "right", "bottom"]].set_visible(False)
+                chart.spines["left"].set_color(TEXT_COLOR_LIGHT)
+                chart.tick_params(axis="y", length=0, colors=TEXT_COLOR)
+                chart.margins(x=0.12)
+                chart.set_title(f"Türlere göre kayıt sayısı (toplam {len(self.history)})",
+                                loc="left", color=TEXT_COLOR)
+            else:
+                day_counts = count_by_day(self.history, days=7)
+                labels = [label for label, _ in day_counts]
+                values = [value for _, value in day_counts]
+                bars = chart.bar(labels, values, width=0.6, color=BAR_COLOR)
+
+                chart.bar_label(bars, padding=3, color=TEXT_COLOR)
+                chart.set_yticks([])
+                chart.spines[["top", "right", "left"]].set_visible(False)
+                chart.spines["bottom"].set_color(TEXT_COLOR_LIGHT)
+                chart.tick_params(axis="x", length=0, colors=TEXT_COLOR, labelsize=8)
+                chart.margins(y=0.15)
+                chart.set_title("Son 7 günde kopyalanan kayıt sayısı",
+                                loc="left", color=TEXT_COLOR)
+
+            figure.tight_layout()
+            canvas.draw()
+
+        ttk.Radiobutton(options_frame, text="Tür dağılımı", variable=chart_mode,
+                        value="types", command=draw_chart).pack(side="left", padx=(0, 12))
+        ttk.Radiobutton(options_frame, text="Son 7 gün", variable=chart_mode,
+                        value="days", command=draw_chart).pack(side="left")
+
         canvas.get_tk_widget().pack(fill="both", expand=True)
+        draw_chart()
         return figure
 
     # ------------------------------------------------------------------
