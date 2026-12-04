@@ -13,6 +13,8 @@ IBAN_PATTERN = re.compile(r"^tr(?:\s*\d){24}$", re.IGNORECASE)
 # Phone: optional "Tel:" / "Telefon:" prefix, then digits, spaces, +, -, ( and ).
 PHONE_PREFIX = re.compile(r"^(?:telefon|tel)\s*:\s*", re.IGNORECASE)
 PHONE_CHARS = re.compile(r"^[\d\s+()-]+$")
+MIN_PHONE_DIGITS = 10  # e.g. 532 123 45 67 -> 10 digits
+MAX_PHONE_DIGITS = 13  # e.g. +90 532 123 45 67 -> 12 digits, plus 1 for safety
 
 # Code: typical keywords or symbols that appear in source code.
 CODE_PATTERN = re.compile(
@@ -27,12 +29,12 @@ CODE_PATTERN = re.compile(
 
 
 def is_phone(text):
-    """Return True if text (after optional Tel/Telefon prefix) has only phone characters and at least 10 digits."""
+    """Return True if text (after optional Tel/Telefon prefix) has only phone characters and 10-13 digits."""
     text = PHONE_PREFIX.sub("", text).strip()
     if not PHONE_CHARS.match(text):
         return False
     digits = re.findall(r"\d", text)
-    return len(digits) >= 10
+    return MIN_PHONE_DIGITS <= len(digits) <= MAX_PHONE_DIGITS
 
 
 def detect_type(text):
@@ -67,7 +69,9 @@ def run_self_test():
         ("TR33 0006 1005 1978 6457 8413 26", "iban"),
         ("tr330006100519786457841326", "iban"),
         ("TR33 0006 1005 1978 6457 8413 2", "text"),
-        ("330006100519786457841326", "phone"),
+        ("330006100519786457841326", "text"),
+        ("+90 532 123 45 67 8", "phone"),
+        ("+90 0532 123 45 67 8", "text"),
         ("+90 532 123 45 67", "phone"),
         ("(0212) 555-12-34", "phone"),
         ("05321234567", "phone"),

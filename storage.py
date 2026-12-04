@@ -10,6 +10,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HISTORY_FILE = os.path.join(BASE_DIR, "history.json")
 MAX_ITEMS = 100
 MAX_COLUMN_WIDTH = 60
+DAY_NAMES = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]  # short Turkish day names, Monday first
 
 
 def load_history(path=HISTORY_FILE):
@@ -86,9 +87,6 @@ def delete_entry(history, index):
 def clear_unpinned(history):
     """Return a new list that keeps only the pinned records."""
     return [entry for entry in history if entry["pinned"]]
-
-
-DAY_NAMES = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
 
 
 def count_by_type(history):

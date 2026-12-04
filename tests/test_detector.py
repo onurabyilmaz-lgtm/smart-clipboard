@@ -39,6 +39,14 @@ def test_not_phone():
     check("'Telefon numaram yok' is text, not phone", detect_type("Telefon numaram yok") == "text")
 
 
+def test_phone_digit_limits():
+    """A phone number must have 10 to 13 digits; longer numbers are text."""
+    check("9 digits is text", detect_type("532 123 456") == "text")
+    check("13 digits is phone", detect_type("+90 532 123 45 67 8") == "phone")
+    check("14 digits is text", detect_type("+90 0532 123 45 67 8") == "text")
+    check("24 digits without TR is text", detect_type("330006100519786457841326") == "text")
+
+
 def test_invalid_iban():
     """23-digit IBAN and 24 digits without TR must not be detected as iban."""
     check("23-digit IBAN is text", detect_type("TR33 0006 1005 1978 6457 8413 2") == "text")
@@ -54,5 +62,6 @@ def run():
     """Run all detector tests."""
     test_detect_types()
     test_not_phone()
+    test_phone_digit_limits()
     test_invalid_iban()
     test_not_code()

@@ -1,5 +1,5 @@
 # Smart Clipboard Manager
-Python dersi final projesi. Tkinter masaüstü uygulaması: panoyu dinler, kopyalanan her şeyi geçmişe kaydeder, regex ile türünü (URL, e-posta, hex renk, kod, telefon, metin) algılar.
+Python dersi final projesi. Tkinter masaüstü uygulaması: panoyu dinler, kopyalanan her şeyi geçmişe kaydeder, regex ile türünü (URL, e-posta, hex renk, IBAN, kod, telefon, metin) algılar.
 
 ## Kurallar
 - Kod orta seviye bir öğrencinin sunumda açıklayabileceği kadar sade olmalı. Gereksiz soyutlama, decorator, metaclass, karmaşık design pattern yok.
