@@ -1,15 +1,18 @@
 import os
+import subprocess
+import sys
 import tempfile
 import tkinter as tk
 
-from helpers import check, close_window, pump, wait_until
+from helpers import PROJECT_DIR, check, close_window, pump, wait_until
 
 import openpyxl
 import pyperclip
 import gui
 
 # Things the fake dialogs and browser remember, so the tests can check them.
-fake = {"opened_urls": [], "errors": [], "save_path": ""}
+# "export_choice" is the fake answer to "only visible records?" (True/False/None).
+fake = {"opened_urls": [], "errors": [], "save_path": "", "export_choice": True, "saved": []}
 
 
 def sample_history():
@@ -26,8 +29,10 @@ def sample_history():
 def use_fakes():
     """Replace file saving, dialogs and the browser with harmless fake versions."""
     gui.load_history = sample_history
-    gui.save_history = lambda history: None  # never write the real history.json
+    # Never write the real history.json; only remember how many records were "saved".
+    gui.save_history = lambda history: fake["saved"].append(len(history))
     gui.messagebox.askyesno = lambda *args: True
+    gui.messagebox.askyesnocancel = lambda *args: fake["export_choice"]
     gui.messagebox.showerror = lambda *args: fake["errors"].append(args)
     gui.webbrowser.open = lambda url: fake["opened_urls"].append(url)
     gui.filedialog.asksaveasfilename = lambda **kwargs: fake["save_path"]
@@ -267,7 +272,7 @@ def test_excel_button():
         check("Excel file created", os.path.exists(fake["save_path"]))
         rows = list(openpyxl.load_workbook(fake["save_path"])["History"].values)
         check("Excel has header + 5 records", len(rows) == 6)
-        check("status shows file name", status(app) == "Excel'e aktarıldı: pano.xlsx")
+        check("status shows count and file name", status(app) == "Excel'e aktarıldı (5 kayıt): pano.xlsx")
 
         app.clear_status()
         fake["save_path"] = ""  # user pressed Cancel
@@ -321,6 +326,167 @@ def test_stats_chart():
         close_window(root)
 
 
+# ----------------------------------------------------------------------
+# Step 8: pause, long text, closing, window size, Excel question
+# ----------------------------------------------------------------------
+
+def test_pause():
+    """While paused nothing is saved; the status stays; text copied during pause is skipped."""
+    root, app = make_app()
+    try:
+        app.toggle_pause()
+        check("button says 'Devam et'", app.pause_button.cget("text") == "Devam et")
+        check("status shows paused text", status(app) == gui.PAUSED_TEXT)
+
+        pyperclip.copy("gizli sifre 123")
+        pump(root, 1.0)
+        check("nothing saved while paused", len(app.history) == 5)
+
+        app.show_status("kısa mesaj")
+        pump(root, 3.3)
+        check("paused text comes back after a message", status(app) == gui.PAUSED_TEXT)
+
+        app.toggle_pause()
+        pump(root, 1.0)
+        check("button says 'Duraklat' again", app.pause_button.cget("text") == "Duraklat")
+        check("text copied during pause is not added", len(app.history) == 5)
+
+        pyperclip.copy("devam sonrası metin")
+        added = wait_until(root, lambda: app.history[0]["text"] == "devam sonrası metin")
+        check("new text is saved after resume", added)
+    finally:
+        close_window(root)
+
+
+def test_long_text():
+    """Texts longer than MAX_TEXT_LENGTH are not saved and a warning is shown."""
+    root, app = make_app()
+    try:
+        too_long = "a" * (gui.MAX_TEXT_LENGTH + 1)
+        pyperclip.copy(too_long)
+        warned = wait_until(root, lambda: "çok uzun" in status(app))
+        check("long text: warning shown", warned)
+        check("long text: warning text",
+              status(app) == f"Metin çok uzun ({gui.MAX_TEXT_LENGTH + 1} karakter), kaydedilmedi")
+        check("long text: not saved", len(app.history) == 5)
+
+        exactly_max = "b" * gui.MAX_TEXT_LENGTH
+        pyperclip.copy(exactly_max)
+        added = wait_until(root, lambda: app.history[0]["text"] == exactly_max)
+        check("text of exactly MAX_TEXT_LENGTH is saved", added)
+    finally:
+        close_window(root)
+
+
+def test_min_size():
+    """The window cannot get smaller than the minimum; buttons and details stay visible."""
+    root, app = make_app()
+    try:
+        root.geometry("300x200")
+        pump(root, 0.3)
+        check("width not below minimum", root.winfo_width() >= gui.MIN_WIDTH)
+        check("height not below minimum", root.winfo_height() >= gui.MIN_HEIGHT)
+
+        window_bottom = root.winfo_height()
+        detail_bottom = app.detail_frame.winfo_y() + app.detail_frame.winfo_height()
+        check("detail panel fully inside the window", detail_bottom <= window_bottom)
+        check("buttons visible", app.button_frame.winfo_ismapped() and app.button_frame.winfo_height() > 20)
+
+        # Every button must fit inside the button row (nothing cut off on the right).
+        row_width = app.button_frame.winfo_width()
+        buttons = app.button_frame.winfo_children()
+        check("all buttons fit in the row", all(b.winfo_x() + b.winfo_width() <= row_width for b in buttons))
+        check("pause button visible", app.pause_button.winfo_ismapped())
+        check("table still has room", app.tree.winfo_height() > 60)
+    finally:
+        close_window(root)
+
+
+def test_excel_question():
+    """With a filter on, the user chooses visible records or all; without a filter, all are exported."""
+    root, app = make_app()
+    folder = tempfile.TemporaryDirectory()
+    try:
+        def exported_rows():
+            return len(list(openpyxl.load_workbook(fake["save_path"])["History"].values)) - 1
+
+        asked = []
+        gui.messagebox.askyesnocancel = lambda *args: asked.append(args) or fake["export_choice"]
+
+        fake["save_path"] = os.path.join(folder.name, "nofilter.xlsx")
+        app.export_excel()
+        check("no filter: question not asked", asked == [])
+        check("no filter: all 5 exported", exported_rows() == 5)
+
+        app.type_var.set("color")
+        app.on_filter_change()
+
+        fake["export_choice"] = True
+        fake["save_path"] = os.path.join(folder.name, "visible.xlsx")
+        app.export_excel()
+        check("filter on: question asked", len(asked) == 1)
+        check("answer Yes: only 2 visible exported", exported_rows() == 2)
+
+        fake["export_choice"] = False
+        fake["save_path"] = os.path.join(folder.name, "all.xlsx")
+        app.export_excel()
+        check("answer No: all 5 exported", exported_rows() == 5)
+
+        fake["export_choice"] = None
+        fake["save_path"] = os.path.join(folder.name, "cancel.xlsx")
+        app.export_excel()
+        check("answer Cancel: no file", not os.path.exists(fake["save_path"]))
+    finally:
+        fake["export_choice"] = True
+        gui.messagebox.askyesnocancel = lambda *args: fake["export_choice"]
+        close_window(root)
+        folder.cleanup()
+
+
+def test_close_cancels_timers():
+    """on_close saves the history and leaves no after() call waiting."""
+    root, app = make_app()
+    app.show_status("deneme")  # starts the 3-second status timer
+    real_destroy = root.destroy
+    root.destroy = lambda: None  # keep the window for a moment, so we can look inside
+    saves_before = len(fake["saved"])
+    try:
+        check("timers are waiting before close", len(root.tk.call("after", "info")) >= 2)
+        app.on_close()
+        check("close: history saved", len(fake["saved"]) == saves_before + 1)
+        check("close: no after() call left", len(root.tk.call("after", "info")) == 0)
+    finally:
+        real_destroy()
+
+
+def test_close_without_errors():
+    """Closing saves the history and prints no error, even with a chart and a status timer open."""
+    # Run the app in a separate Python process, so its error output can be read.
+    script = f"""
+import sys
+sys.path.insert(0, {PROJECT_DIR!r})
+import tkinter as tk
+import gui
+gui.load_history = lambda: [{{"text": "a", "type": "text", "timestamp": "2026-12-04 10:00:00", "pinned": False}}]
+gui.save_history = lambda history: print("SAVED", len(history))
+root = tk.Tk()
+app = gui.ClipboardApp(root)
+root.after(300, app.show_stats)
+root.after(400, lambda: app.show_status("deneme"))
+root.after(1000, app.on_close)
+root.mainloop()
+print("CLOSED")
+"""
+    environment = dict(os.environ, PYTHONIOENCODING="utf-8")
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                            encoding="utf-8", timeout=30, env=environment)
+    check("close: history saved", "SAVED 1" in result.stdout)
+    check("close: window closed", "CLOSED" in result.stdout)
+    check("close: no error output", result.stderr.strip() == "")
+    if result.stderr.strip():
+        print(result.stderr)
+
+
 def run():
     """Run all GUI tests."""
     use_fakes()
@@ -337,3 +503,9 @@ def run():
     test_turkish_search_box()
     test_excel_button()
     test_stats_chart()
+    test_pause()
+    test_long_text()
+    test_min_size()
+    test_excel_question()
+    test_close_cancels_timers()
+    test_close_without_errors()

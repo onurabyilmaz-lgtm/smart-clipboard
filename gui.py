@@ -22,6 +22,10 @@ from storage import (
 CHECK_INTERVAL_MS = 500  # how often the clipboard is checked
 STATUS_CLEAR_MS = 3000   # how long a status message stays visible
 PREVIEW_LENGTH = 60
+MAX_TEXT_LENGTH = 10000  # longer clipboard texts are not saved
+MIN_WIDTH = 760          # smallest window size, so buttons and details stay visible
+MIN_HEIGHT = 480
+PAUSED_TEXT = "⏸ Duraklatıldı"
 
 # Chart colors: one blue for the bars, dark/grey for the text.
 BAR_COLOR = "#257de0"
@@ -52,9 +56,14 @@ class ClipboardApp:
         self.root = root
         self.history = load_history()
         self.status_job = None  # id of the after() call that clears the status bar
+        self.paused = False     # True while the "Duraklat" button is on
 
         # Remember the current clipboard so it is not added at startup.
         self.last_text = self.read_clipboard()
+
+        self.root.minsize(MIN_WIDTH, MIN_HEIGHT)
+        # Call on_close() when the user closes the window with the X button.
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self.build_widgets()
         self.refresh_list()
@@ -65,15 +74,26 @@ class ClipboardApp:
     # ------------------------------------------------------------------
 
     def build_widgets(self):
-        """Create the status bar, search bar, history table, buttons and detail panel."""
-        # Status bar is packed first with side="bottom" so it stays at the very bottom.
-        self.status_label = ttk.Label(self.root, text="", relief="sunken", anchor="w", padding=(6, 2))
-        self.status_label.pack(side="bottom", fill="x")
-
+        """Create the status bar, search bar, detail panel, buttons and history table."""
+        # Packing order matters: when the window gets small, the widgets packed
+        # FIRST keep their space. So the bottom parts are packed before the table,
+        # and the table (which can shrink) is packed last.
+        self.build_status_bar()
         self.build_search_bar()
-        self.build_table()
-        self.build_buttons()
         self.build_detail_panel()
+        self.build_buttons()
+        self.build_table()
+
+    def build_status_bar(self):
+        """Create the status bar at the bottom with the pause button on its right."""
+        status_frame = ttk.Frame(self.root)
+        status_frame.pack(side="bottom", fill="x")
+
+        self.pause_button = ttk.Button(status_frame, text="Duraklat", command=self.toggle_pause)
+        self.pause_button.pack(side="right", padx=4, pady=2)
+
+        self.status_label = ttk.Label(status_frame, text="", relief="sunken", anchor="w", padding=(6, 2))
+        self.status_label.pack(side="left", fill="x", expand=True)
 
     def build_search_bar(self):
         """Create the search box, the type filter and the record counter."""
@@ -128,23 +148,24 @@ class ClipboardApp:
 
     def build_buttons(self):
         """Create the row of action buttons under the table."""
-        button_frame = ttk.Frame(self.root, padding=(10, 6))
-        button_frame.pack(fill="x")
+        self.button_frame = ttk.Frame(self.root, padding=(10, 6))
+        self.button_frame.pack(side="bottom", fill="x")
 
-        ttk.Button(button_frame, text="Kopyala", command=self.copy_selected).pack(side="left", padx=(0, 5))
-        ttk.Button(button_frame, text="Sabitle / Kaldır", command=self.toggle_pin_selected).pack(side="left", padx=5)
-        ttk.Button(button_frame, text="Sil", command=self.delete_selected).pack(side="left", padx=5)
-        ttk.Button(button_frame, text="Temizle", command=self.clear_history).pack(side="left", padx=5)
-        ttk.Button(button_frame, text="Excel'e Aktar", command=self.export_excel).pack(side="right")
-        ttk.Button(button_frame, text="İstatistik", command=self.show_stats).pack(side="right", padx=5)
+        frame = self.button_frame
+        ttk.Button(frame, text="Kopyala", command=self.copy_selected).pack(side="left", padx=(0, 5))
+        ttk.Button(frame, text="Sabitle / Kaldır", command=self.toggle_pin_selected).pack(side="left", padx=5)
+        ttk.Button(frame, text="Sil", command=self.delete_selected).pack(side="left", padx=5)
+        ttk.Button(frame, text="Temizle", command=self.clear_history).pack(side="left", padx=5)
+        ttk.Button(frame, text="Excel'e Aktar", command=self.export_excel).pack(side="right")
+        ttk.Button(frame, text="İstatistik", command=self.show_stats).pack(side="right", padx=5)
 
     def build_detail_panel(self):
         """Create the panel that shows the full text of the selected record."""
-        detail_frame = ttk.LabelFrame(self.root, text="Detay", padding=6)
-        detail_frame.pack(fill="x", padx=10, pady=(0, 10))
+        self.detail_frame = ttk.LabelFrame(self.root, text="Detay", padding=6)
+        self.detail_frame.pack(side="bottom", fill="x", padx=10, pady=(0, 10))
 
         # Right side: color box (only for colors) and "open in browser" button.
-        side_frame = ttk.Frame(detail_frame)
+        side_frame = ttk.Frame(self.detail_frame)
         side_frame.pack(side="right", fill="y", padx=(6, 0))
 
         self.open_button = ttk.Button(side_frame, text="Tarayıcıda aç", command=self.open_url, state="disabled")
@@ -155,7 +176,7 @@ class ClipboardApp:
         # The color box is hidden at the start; show_details() packs it when needed.
 
         # Left side: read-only text area with the full content.
-        self.detail_text = tk.Text(detail_frame, height=5, wrap="word", state="disabled")
+        self.detail_text = tk.Text(self.detail_frame, height=5, wrap="word", state="disabled")
         self.detail_text.pack(side="left", fill="both", expand=True)
 
     # ------------------------------------------------------------------
@@ -171,20 +192,28 @@ class ClipboardApp:
             return ""
 
     def check_clipboard(self):
-        """Add new clipboard text to the history, then check again later."""
+        """Add new clipboard text to the history (unless paused), then check again later."""
         text = self.read_clipboard()
 
-        if text != self.last_text and text.strip() != "":
+        if not self.paused and text != self.last_text and text.strip() != "":
             self.last_text = text
-            # Remember the selection BEFORE the list changes (indexes will shift).
-            selected_entry = self.get_selected_entry()
-            item_type = detect_type(text)
-            add_entry(self.history, text, item_type)
-            save_history(self.history)
-            self.refresh_list(selected_entry)
+            self.add_clipboard_text(text)
 
         # Run this method again after CHECK_INTERVAL_MS (no threads needed).
         self.root.after(CHECK_INTERVAL_MS, self.check_clipboard)
+
+    def add_clipboard_text(self, text):
+        """Save a new clipboard text to the history, unless it is too long."""
+        if len(text) > MAX_TEXT_LENGTH:
+            self.show_status(f"Metin çok uzun ({len(text)} karakter), kaydedilmedi")
+            return
+
+        # Remember the selection BEFORE the list changes (indexes will shift).
+        selected_entry = self.get_selected_entry()
+        item_type = detect_type(text)
+        add_entry(self.history, text, item_type)
+        save_history(self.history)
+        self.refresh_list(selected_entry)
 
     def refresh_list(self, selected_entry=None):
         """Redraw the table (pinned first, filtered) and select selected_entry again if given."""
@@ -365,9 +394,31 @@ class ClipboardApp:
         self.refresh_list()
         self.show_status("Sabitlenmemiş kayıtlar temizlendi")
 
+    def is_filter_active(self):
+        """Return True if there is search text or a type other than "Tümü"."""
+        return self.search_var.get().strip() != "" or self.type_var.get() != ALL_TYPES
+
     def export_excel(self):
-        """Ask for a file name and save the whole history as an Excel file."""
+        """Ask which records to export (if a filter is on), then save them as an Excel file."""
         if not self.history:
+            self.show_status("Aktarılacak kayıt yok")
+            return
+
+        records = self.history
+        if self.is_filter_active():
+            # Yes -> only visible records, No -> whole history, Cancel -> stop.
+            answer = messagebox.askyesnocancel(
+                "Excel'e Aktar",
+                "Arama/filtre aktif. Sadece görünen kayıtlar mı aktarılsın?\n\n"
+                "Evet: Sadece görünen kayıtlar\n"
+                "Hayır: Tüm geçmiş",
+            )
+            if answer is None:
+                return
+            if answer:
+                records = [entry for entry in self.history if self.matches_filter(entry)]
+
+        if not records:
             self.show_status("Aktarılacak kayıt yok")
             return
 
@@ -381,13 +432,13 @@ class ClipboardApp:
             return  # the user pressed Cancel
 
         try:
-            export_to_excel(self.history, path)
+            export_to_excel(records, path)
         except PermissionError:
             # Usually happens when the same file is already open in Excel.
             messagebox.showerror("Hata", "Dosya kaydedilemedi. Excel'de açıksa kapatıp tekrar dene.")
             return
 
-        self.show_status(f"Excel'e aktarıldı: {os.path.basename(path)}")
+        self.show_status(f"Excel'e aktarıldı ({len(records)} kayıt): {os.path.basename(path)}")
 
     def show_stats(self):
         """Open a window with a bar chart of how many records each type has, and return the figure."""
@@ -438,6 +489,37 @@ class ClipboardApp:
         self.status_job = self.root.after(STATUS_CLEAR_MS, self.clear_status)
 
     def clear_status(self):
-        """Remove the text from the status bar."""
-        self.status_label.config(text="")
+        """Remove the message; while paused, show the paused text again instead."""
+        if self.paused:
+            self.status_label.config(text=PAUSED_TEXT)
+        else:
+            self.status_label.config(text="")
         self.status_job = None
+
+    # ------------------------------------------------------------------
+    # Pause and closing
+    # ------------------------------------------------------------------
+
+    def toggle_pause(self):
+        """Stop or restart saving the clipboard (useful when copying passwords)."""
+        self.paused = not self.paused
+
+        if self.paused:
+            self.pause_button.config(text="Devam et")
+            self.clear_status()  # shows the paused text and keeps it
+        else:
+            # Skip whatever was copied during the pause (it may be a password).
+            self.last_text = self.read_clipboard()
+            self.pause_button.config(text="Duraklat")
+            self.show_status("Devam ediliyor")
+
+    def on_close(self):
+        """Save the history, cancel all waiting after() calls and close the window."""
+        save_history(self.history)
+
+        # after() calls still waiting would try to run on a closed window and
+        # print errors, so cancel every one of them first.
+        for job in self.root.tk.call("after", "info"):
+            self.root.after_cancel(job)
+
+        self.root.destroy()

@@ -8,6 +8,7 @@ import test_detector
 import test_storage
 import test_search
 import test_gui
+import test_project
 
 
 def file_state(path):
@@ -23,7 +24,7 @@ def main():
     history_before = file_state(storage.HISTORY_FILE)
 
     try:
-        for module in (test_detector, test_storage, test_search, test_gui):
+        for module in (test_detector, test_storage, test_search, test_gui, test_project):
             print(f"\n== {module.__name__} ==")
             module.run()
     finally:
