@@ -1,4 +1,8 @@
 import os
+import re
+import shutil
+import subprocess
+import tempfile
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
@@ -193,9 +197,22 @@ class ClipboardApp:
 
         # A plain tk.Label is used because ttk widgets do not accept a "bg" color.
         self.color_box = tk.Label(side_frame, width=8, height=2, relief="solid", borderwidth=1)
-        # Smart buttons shown only for email / iban records.
+        # Smart buttons shown for each non-URL record type.
         self.mail_button = ttk.Button(side_frame, text="Mail Gönder", command=self.send_email)
         self.iban_button = ttk.Button(side_frame, text="Boşluksuz Kopyala", command=self.copy_iban_compact)
+        self.vscode_button = ttk.Button(side_frame, text="VS Code'da Aç", command=self.open_in_vscode)
+        self.rgb_button = ttk.Button(side_frame, text="RGB Kopyala", command=self.copy_rgb)
+        self.phone_button = ttk.Button(side_frame, text="Rakamları Kopyala", command=self.copy_phone_digits)
+        self.upper_button = ttk.Button(side_frame, text="Büyük Harf Kopyala", command=self.copy_uppercase)
+        self.smart_widgets = (
+            self.color_box,
+            self.mail_button,
+            self.iban_button,
+            self.vscode_button,
+            self.rgb_button,
+            self.phone_button,
+            self.upper_button,
+        )
         # These widgets are hidden at the start; show_details() packs them when needed.
 
         # Page title of a URL ("Başlık: ..."), shown above the text only when known.
@@ -321,30 +338,40 @@ class ClipboardApp:
         else:
             self.show_details(entry)
 
-    def show_details(self, entry):
-        """Fill the detail panel with the full text, color box, page title and URL buttons."""
-        self.set_detail_text(entry["text"])
+    def hide_smart_widgets(self):
+        """Hide all type-specific widgets in the detail panel."""
+        for widget in self.smart_widgets:
+            widget.pack_forget()
 
-        # Color box: only for colors. An invalid color must not crash the app.
-        self.color_box.pack_forget()
-        self.mail_button.pack_forget()
-        self.iban_button.pack_forget()
-        if entry["type"] == "color":
+    def show_details(self, entry):
+        """Fill the detail panel with the full text, color box, page title and smart buttons."""
+        self.set_detail_text(entry["text"])
+        self.hide_smart_widgets()
+
+        item_type = entry["type"]
+        if item_type == "color":
             try:
                 self.color_box.config(bg=entry["text"].strip())
                 self.color_box.pack(side="top", pady=(6, 0))
             except tk.TclError:
                 pass
-        elif entry["type"] == "email":
+            self.rgb_button.pack(side="top", fill="x", pady=(4, 0))
+        elif item_type == "email":
             self.mail_button.pack(side="top", fill="x", pady=(6, 0))
-        elif entry["type"] == "iban":
+        elif item_type == "iban":
             self.iban_button.pack(side="top", fill="x", pady=(6, 0))
+        elif item_type == "code":
+            self.vscode_button.pack(side="top", fill="x", pady=(6, 0))
+        elif item_type == "phone":
+            self.phone_button.pack(side="top", fill="x", pady=(6, 0))
+        elif item_type == "text":
+            self.upper_button.pack(side="top", fill="x", pady=(6, 0))
 
         # Page title: old records may not have the "title" field, so get() is used.
         self.show_title(entry.get("title"))
 
         # "Open in browser" and "Get title" buttons: only active for URLs.
-        if entry["type"] == "url":
+        if item_type == "url":
             self.open_button.config(state="normal")
             self.title_button.config(state="normal")
         else:
@@ -354,9 +381,7 @@ class ClipboardApp:
     def clear_details(self):
         """Empty the detail panel when no record is selected."""
         self.set_detail_text("")
-        self.color_box.pack_forget()
-        self.mail_button.pack_forget()
-        self.iban_button.pack_forget()
+        self.hide_smart_widgets()
         self.show_title(None)
         self.open_button.config(state="disabled")
         self.title_button.config(state="disabled")
@@ -411,6 +436,69 @@ class ClipboardApp:
         pyperclip.copy(compact)
         self.last_text = compact
         self.show_status("Boşluksuz IBAN kopyalandı")
+
+    def open_in_vscode(self):
+        """Save the selected code snippet to a temp file and open it in VS Code."""
+        entry = self.get_selected_entry()
+        if entry is None or entry["type"] != "code":
+            self.show_status("Önce bir kod kaydı seç")
+            return
+
+        code_cmd = shutil.which("code")
+        if not code_cmd:
+            messagebox.showerror("Hata", "VS Code ('code' komutu) bulunamadı.")
+            return
+
+        text = entry["text"]
+        suffix = ".py" if re.search(r"^\s*(def |class |import |from )", text, re.MULTILINE) else ".txt"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix, mode="w", encoding="utf-8") as tmp:
+            tmp.write(text)
+            temp_path = tmp.name
+
+        subprocess.Popen([code_cmd, temp_path])
+        self.show_status("VS Code'da açıldı")
+
+    def copy_rgb(self):
+        """Convert the selected hex color to rgb(...) and copy it to the clipboard."""
+        entry = self.get_selected_entry()
+        if entry is None or entry["type"] != "color":
+            self.show_status("Önce bir renk kaydı seç")
+            return
+
+        hex_value = entry["text"].strip().lstrip("#")
+        if len(hex_value) == 3:
+            hex_value = "".join(ch * 2 for ch in hex_value)
+        r = int(hex_value[0:2], 16)
+        g = int(hex_value[2:4], 16)
+        b = int(hex_value[4:6], 16)
+        rgb_text = f"rgb({r}, {g}, {b})"
+        pyperclip.copy(rgb_text)
+        self.last_text = rgb_text
+        self.show_status(f"Kopyalandı: {rgb_text}")
+
+    def copy_phone_digits(self):
+        """Copy only the digits of the selected phone number to the clipboard."""
+        entry = self.get_selected_entry()
+        if entry is None or entry["type"] != "phone":
+            self.show_status("Önce bir telefon kaydı seç")
+            return
+
+        digits = "".join(re.findall(r"\d", entry["text"]))
+        pyperclip.copy(digits)
+        self.last_text = digits
+        self.show_status(f"Rakamlar kopyalandı: {digits}")
+
+    def copy_uppercase(self):
+        """Copy the selected text in uppercase to the clipboard."""
+        entry = self.get_selected_entry()
+        if entry is None or entry["type"] != "text":
+            self.show_status("Önce bir metin kaydı seç")
+            return
+
+        upper_text = entry["text"].upper()
+        pyperclip.copy(upper_text)
+        self.last_text = upper_text
+        self.show_status("Büyük harf olarak kopyalandı")
 
     def fetch_selected_title(self):
         """Download the title of the selected URL, save it in the record and show it."""
