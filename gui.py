@@ -38,12 +38,12 @@ TEXT_COLOR_LIGHT = "#666666"
 ALL_TYPES = "Tümü"
 TYPE_CHOICES = [ALL_TYPES, "url", "email", "color", "iban", "phone", "code", "text"]
 TYPE_COLORS = {
-    "url": "#E8F1FD",
-    "email": "#E9F7EF",
-    "color": "#FCEEF5",
-    "iban": "#FFF4E5",
-    "phone": "#F3EBFF",
-    "code": "#EEF0F4",
+    "url": "#B8D8FF",
+    "email": "#B7E4C7",
+    "color": "#F8C8DC",
+    "iban": "#FFE0A3",
+    "phone": "#D9C2FF",
+    "code": "#D0D7DE",
     "text": "#FFFFFF",
 }
 
@@ -148,7 +148,7 @@ class ClipboardApp:
         self.tree.column("preview", width=500)
 
         for item_type, bg_color in TYPE_COLORS.items():
-            self.tree.tag_configure(item_type, background=bg_color, foreground=TEXT_COLOR)
+            self.tree.tag_configure(item_type, background=bg_color, foreground="#111111")
 
         scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)

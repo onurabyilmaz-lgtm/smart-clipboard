@@ -1,0 +1,20 @@
+url:
+https://github.com/onurabyilmaz-lgtm/smart-clipboard
+
+email:
+ornek.kullanici@gmail.com
+
+color:
+#257de0
+
+iban:
+TR33 0006 1005 1978 6457 8413 26
+
+phone:
++90 532 123 45 67
+
+code:
+def merhaba(isim): return f"Selam {isim}"
+
+text:
+Yarın saat 14:00'te sunum var.
