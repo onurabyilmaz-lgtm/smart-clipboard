@@ -1,9 +1,6 @@
-import ctypes
 import os
-import sys
 import tkinter as tk
 import webbrowser
-from ctypes import wintypes
 from tkinter import filedialog, messagebox, ttk
 
 import pyperclip
@@ -26,13 +23,6 @@ from storage import (
 )
 
 CHECK_INTERVAL_MS = 500  # how often the clipboard is checked
-HOTKEY_INTERVAL_MS = 100  # how often the global Alt+C hotkey is checked
-HOTKEY_ID = 1
-MOD_ALT = 0x0001
-MOD_NOREPEAT = 0x4000
-VK_C = 0x43
-WM_HOTKEY = 0x0312
-PM_REMOVE = 0x0001
 STATUS_CLEAR_MS = 3000   # how long a status message stays visible
 PREVIEW_LENGTH = 60
 TITLE_LENGTH = 80        # longer page titles are cut in the detail panel
@@ -47,6 +37,15 @@ TEXT_COLOR = "#191919"
 TEXT_COLOR_LIGHT = "#666666"
 ALL_TYPES = "Tümü"
 TYPE_CHOICES = [ALL_TYPES, "url", "email", "color", "iban", "phone", "code", "text"]
+TYPE_COLORS = {
+    "url": "#E8F1FD",
+    "email": "#E9F7EF",
+    "color": "#FCEEF5",
+    "iban": "#FFF4E5",
+    "phone": "#F3EBFF",
+    "code": "#EEF0F4",
+    "text": "#FFFFFF",
+}
 
 
 def turkish_lower(text):
@@ -71,7 +70,6 @@ class ClipboardApp:
         self.history = load_history()
         self.status_job = None  # id of the after() call that clears the status bar
         self.paused = False     # True while the "Duraklat" button is on
-        self.hotkey_registered = False
 
         # Remember the current clipboard so it is not added at startup.
         self.last_text = self.read_clipboard()
@@ -83,7 +81,6 @@ class ClipboardApp:
         self.build_widgets()
         self.refresh_list()
         self.check_clipboard()
-        self.setup_global_hotkey()
 
     # ------------------------------------------------------------------
     # Building the window
@@ -149,6 +146,9 @@ class ClipboardApp:
         self.tree.column("time", width=140, stretch=False)
         self.tree.column("type", width=70, stretch=False)
         self.tree.column("preview", width=500)
+
+        for item_type, bg_color in TYPE_COLORS.items():
+            self.tree.tag_configure(item_type, background=bg_color, foreground=TEXT_COLOR)
 
         scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
@@ -253,8 +253,9 @@ class ClipboardApp:
             entry = self.history[index]
             pin_mark = "📌" if entry["pinned"] else ""
             values = (pin_mark, entry["timestamp"], entry["type"], self.make_preview(entry["text"]))
+            tag = entry["type"] if entry["type"] in TYPE_COLORS else "text"
             # The row id is the record's index in self.history.
-            self.tree.insert("", "end", iid=str(index), values=values)
+            self.tree.insert("", "end", iid=str(index), values=values, tags=(tag,))
 
         # Indexes may have changed, so find the selected record again.
         # It is selected only if it still exists AND is visible after filtering.
@@ -629,52 +630,9 @@ class ClipboardApp:
             self.pause_button.config(text="Duraklat")
             self.show_status("Devam ediliyor")
 
-    def setup_global_hotkey(self):
-        """Register global Alt+C on Windows, or fall back to an in-app shortcut."""
-        if sys.platform == "win32":
-            registered = ctypes.windll.user32.RegisterHotKey(
-                None, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, VK_C
-            )
-            if registered:
-                self.hotkey_registered = True
-                self.check_hotkey()
-                return
-
-        # Fallback: works while the application window is focused.
-        self.root.bind("<Alt-c>", self.copy_selected)
-        self.root.bind("<Alt-C>", self.copy_selected)
-
-    def check_hotkey(self):
-        """Poll Windows messages for global Alt+C without using threads."""
-        msg = wintypes.MSG()
-        user32 = ctypes.windll.user32
-        while user32.PeekMessageW(ctypes.byref(msg), None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE):
-            if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
-                self.on_global_hotkey()
-
-        self.root.after(HOTKEY_INTERVAL_MS, self.check_hotkey)
-
-    def on_global_hotkey(self):
-        """Handle Alt+C: copy if the window is active, or bring it to the front."""
-        if self.root.state() == "iconic" or self.root.focus_displayof() is None:
-            self.bring_to_front()
-        else:
-            self.copy_selected()
-
-    def bring_to_front(self):
-        """Restore the window if minimized and bring it to the front."""
-        self.root.deiconify()
-        self.root.lift()
-        self.root.focus_force()
-        self.show_status("Alt+C ile öne getirildi")
-
     def on_close(self):
-        """Save the history, unregister hotkey, cancel after() calls and close."""
+        """Save the history, cancel all waiting after() calls and close the window."""
         save_history(self.history)
-
-        if self.hotkey_registered:
-            ctypes.windll.user32.UnregisterHotKey(None, HOTKEY_ID)
-            self.hotkey_registered = False
 
         # after() calls still waiting would try to run on a closed window and
         # print errors, so cancel every one of them first.
