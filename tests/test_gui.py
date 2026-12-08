@@ -609,46 +609,61 @@ def test_smart_buttons():
     """Type-specific smart buttons appear and perform their actions."""
     root, app = make_app()
     old_which = gui.shutil.which
+    old_popen = gui.subprocess.Popen
+    created_temp = []
     try:
-        for text in ["a@b.com", "TR33 0006 1005 1978 6457 8413 26", "+90 532 123 45 67"]:
+        for text in ["a@b.com", "TR33 0006 1005 1978 6457 8413 26", "+90 532 123 45 67", "istanbul ışık"]:
             app.add_clipboard_text(text)
 
-        # Indexes after adding 3 items on top of sample_history:
-        # 0: phone, 1: iban, 2: email, 3: url, 4: color (#ff8800), 6: text, 7: code
-        select(app, 2)
+        # Indexes after adding 4 items on top of sample_history:
+        # 0: "istanbul ışık" (text), 1: phone, 2: iban, 3: email,
+        # 4: url, 5: color (#ff8800), 7: "Python dersi..." (text), 8: code
+        select(app, 3)
         check("smart: mail button shown", bool(app.mail_button.winfo_manager()))
         app.send_email()
         check("smart: mailto opened", fake["opened_urls"][-1] == "mailto:a@b.com")
 
-        select(app, 1)
+        select(app, 2)
         check("smart: iban button shown", bool(app.iban_button.winfo_manager()))
         app.copy_iban_compact()
         check("smart: iban compact copied", pyperclip.paste() == "TR330006100519786457841326")
 
-        select(app, 4)
+        select(app, 5)
         check("smart: rgb button shown", bool(app.rgb_button.winfo_manager()))
         app.copy_rgb()
         check("smart: rgb copied", pyperclip.paste() == "rgb(255, 136, 0)")
 
-        select(app, 0)
+        select(app, 1)
         check("smart: phone button shown", bool(app.phone_button.winfo_manager()))
         app.copy_phone_digits()
         check("smart: phone digits copied", pyperclip.paste() == "905321234567")
 
-        select(app, 7)
+        select(app, 8)
         check("smart: vscode button shown", bool(app.vscode_button.winfo_manager()))
-        errors_before = len(fake["errors"])
         gui.shutil.which = lambda cmd: None
         app.open_in_vscode()
-        check("smart: missing vscode handled gracefully", len(fake["errors"]) == errors_before + 1)
+        check("smart: missing vscode status", status(app) == "VS Code bulunamadı")
 
-        select(app, 6)
+        gui.shutil.which = lambda cmd: "code"
+        gui.subprocess.Popen = lambda args: created_temp.append(args[1])
+        app.open_in_vscode()
+        check("smart: vscode temp file created", len(created_temp) == 1 and os.path.exists(created_temp[0]))
+
+        select(app, 7)
         check("smart: upper button shown", bool(app.upper_button.winfo_manager()))
         app.copy_uppercase()
-        check("smart: uppercase copied", pyperclip.paste() == "PYTHON DERSI\r\nIKINCI SATIR" or pyperclip.paste().startswith("PYTHON DERS"))
+        check("smart: uppercase exact", pyperclip.paste() == "PYTHON DERSİ\r\nİKİNCİ SATIR")
+
+        select(app, 0)
+        app.copy_uppercase()
+        check("smart: turkish upper istanbul isik", pyperclip.paste() == "İSTANBUL IŞIK")
+        check("smart: turkish_upper helper", gui.turkish_upper("istanbul ışık") == "İSTANBUL IŞIK")
     finally:
         gui.shutil.which = old_which
-        close_window(root)
+        gui.subprocess.Popen = old_popen
+        app.on_close()
+        if created_temp:
+            check("smart: temp file deleted on close", not os.path.exists(created_temp[0]))
 
 
 def run():

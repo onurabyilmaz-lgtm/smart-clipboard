@@ -58,6 +58,11 @@ def turkish_lower(text):
     return text.replace("İ", "i").replace("I", "ı").lower()
 
 
+def turkish_upper(text):
+    """Uppercase text with Turkish rules (i -> İ, ı -> I) before normal upper()."""
+    return text.replace("i", "İ").replace("ı", "I").upper()
+
+
 def matches_search(query, text):
     """Return True if query is found in text with Turkish OR normal lowercase rules."""
     # Rule 1 (Turkish): "ışık" finds "IŞIK", "istanbul" finds "İstanbul".
@@ -74,6 +79,7 @@ class ClipboardApp:
         self.history = load_history()
         self.status_job = None  # id of the after() call that clears the status bar
         self.paused = False     # True while the "Duraklat" button is on
+        self.temp_files = []    # temporary files opened in VS Code, deleted on close
 
         # Remember the current clipboard so it is not added at startup.
         self.last_text = self.read_clipboard()
@@ -446,7 +452,7 @@ class ClipboardApp:
 
         code_cmd = shutil.which("code")
         if not code_cmd:
-            messagebox.showerror("Hata", "VS Code ('code' komutu) bulunamadı.")
+            self.show_status("VS Code bulunamadı")
             return
 
         text = entry["text"]
@@ -455,6 +461,7 @@ class ClipboardApp:
             tmp.write(text)
             temp_path = tmp.name
 
+        self.temp_files.append(temp_path)
         subprocess.Popen([code_cmd, temp_path])
         self.show_status("VS Code'da açıldı")
 
@@ -495,7 +502,7 @@ class ClipboardApp:
             self.show_status("Önce bir metin kaydı seç")
             return
 
-        upper_text = entry["text"].upper()
+        upper_text = turkish_upper(entry["text"])
         pyperclip.copy(upper_text)
         self.last_text = upper_text
         self.show_status("Büyük harf olarak kopyalandı")
@@ -752,8 +759,15 @@ class ClipboardApp:
             self.show_status("Devam ediliyor")
 
     def on_close(self):
-        """Save the history, cancel all waiting after() calls and close the window."""
+        """Save the history, clean temp files, cancel after() calls and close."""
         save_history(self.history)
+
+        for path in self.temp_files:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        self.temp_files.clear()
 
         # after() calls still waiting would try to run on a closed window and
         # print errors, so cancel every one of them first.
