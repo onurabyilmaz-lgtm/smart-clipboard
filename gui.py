@@ -38,7 +38,7 @@ TEXT_COLOR_LIGHT = "#666666"
 ALL_TYPES = "Tümü"
 TYPE_CHOICES = [ALL_TYPES, "url", "email", "color", "iban", "phone", "code", "text"]
 TYPE_COLORS = {
-    "url": "#B8D8FF",
+    "url": "#E2F0A8",
     "email": "#B7E4C7",
     "color": "#F8C8DC",
     "iban": "#FFE0A3",
@@ -193,7 +193,10 @@ class ClipboardApp:
 
         # A plain tk.Label is used because ttk widgets do not accept a "bg" color.
         self.color_box = tk.Label(side_frame, width=8, height=2, relief="solid", borderwidth=1)
-        # The color box is hidden at the start; show_details() packs it when needed.
+        # Smart buttons shown only for email / iban records.
+        self.mail_button = ttk.Button(side_frame, text="Mail Gönder", command=self.send_email)
+        self.iban_button = ttk.Button(side_frame, text="Boşluksuz Kopyala", command=self.copy_iban_compact)
+        # These widgets are hidden at the start; show_details() packs them when needed.
 
         # Page title of a URL ("Başlık: ..."), shown above the text only when known.
         self.title_label = ttk.Label(self.detail_frame, text="", anchor="w")
@@ -324,12 +327,18 @@ class ClipboardApp:
 
         # Color box: only for colors. An invalid color must not crash the app.
         self.color_box.pack_forget()
+        self.mail_button.pack_forget()
+        self.iban_button.pack_forget()
         if entry["type"] == "color":
             try:
                 self.color_box.config(bg=entry["text"].strip())
                 self.color_box.pack(side="top", pady=(6, 0))
             except tk.TclError:
                 pass
+        elif entry["type"] == "email":
+            self.mail_button.pack(side="top", fill="x", pady=(6, 0))
+        elif entry["type"] == "iban":
+            self.iban_button.pack(side="top", fill="x", pady=(6, 0))
 
         # Page title: old records may not have the "title" field, so get() is used.
         self.show_title(entry.get("title"))
@@ -346,6 +355,8 @@ class ClipboardApp:
         """Empty the detail panel when no record is selected."""
         self.set_detail_text("")
         self.color_box.pack_forget()
+        self.mail_button.pack_forget()
+        self.iban_button.pack_forget()
         self.show_title(None)
         self.open_button.config(state="disabled")
         self.title_button.config(state="disabled")
@@ -378,6 +389,28 @@ class ClipboardApp:
 
         webbrowser.open(normalize_url(entry["text"]))
         self.show_status("Tarayıcıda açıldı")
+
+    def send_email(self):
+        """Open the default mail app addressed to the selected email."""
+        entry = self.get_selected_entry()
+        if entry is None or entry["type"] != "email":
+            self.show_status("Önce bir e-posta kaydı seç")
+            return
+
+        webbrowser.open(f"mailto:{entry['text'].strip()}")
+        self.show_status("Mail uygulaması açıldı")
+
+    def copy_iban_compact(self):
+        """Copy the selected IBAN without spaces to the clipboard."""
+        entry = self.get_selected_entry()
+        if entry is None or entry["type"] != "iban":
+            self.show_status("Önce bir IBAN kaydı seç")
+            return
+
+        compact = "".join(entry["text"].split())
+        pyperclip.copy(compact)
+        self.last_text = compact
+        self.show_status("Boşluksuz IBAN kopyalandı")
 
     def fetch_selected_title(self):
         """Download the title of the selected URL, save it in the record and show it."""
