@@ -579,6 +579,78 @@ print("CLOSED")
         print(result.stderr)
 
 
+def test_category_colors():
+    """Each record type gets its own hex background color and readable dark text."""
+    root, app = make_app()
+    try:
+        for text in ["a@b.com", "TR33 0006 1005 1978 6457 8413 26", "+90 532 123 45 67"]:
+            app.add_clipboard_text(text)
+
+        seen_types = set()
+        for row_id in app.tree.get_children():
+            entry_type = app.history[int(row_id)]["type"]
+            seen_types.add(entry_type)
+            tags = list(app.tree.item(row_id, "tags"))
+            check(f"color tag for {entry_type}", tags == [entry_type])
+            check(
+                f"color hex for {entry_type}",
+                str(app.tree.tag_configure(entry_type, "background")) == gui.TYPE_COLORS[entry_type],
+            )
+            check(
+                f"color fg for {entry_type}",
+                str(app.tree.tag_configure(entry_type, "foreground")) == "#111111",
+            )
+        check("all 7 types present", seen_types == set(gui.TYPE_COLORS.keys()))
+    finally:
+        close_window(root)
+
+
+def test_smart_buttons():
+    """Type-specific smart buttons appear and perform their actions."""
+    root, app = make_app()
+    old_which = gui.shutil.which
+    try:
+        for text in ["a@b.com", "TR33 0006 1005 1978 6457 8413 26", "+90 532 123 45 67"]:
+            app.add_clipboard_text(text)
+
+        # Indexes after adding 3 items on top of sample_history:
+        # 0: phone, 1: iban, 2: email, 3: url, 4: color (#ff8800), 6: text, 7: code
+        select(app, 2)
+        check("smart: mail button shown", bool(app.mail_button.winfo_manager()))
+        app.send_email()
+        check("smart: mailto opened", fake["opened_urls"][-1] == "mailto:a@b.com")
+
+        select(app, 1)
+        check("smart: iban button shown", bool(app.iban_button.winfo_manager()))
+        app.copy_iban_compact()
+        check("smart: iban compact copied", pyperclip.paste() == "TR330006100519786457841326")
+
+        select(app, 4)
+        check("smart: rgb button shown", bool(app.rgb_button.winfo_manager()))
+        app.copy_rgb()
+        check("smart: rgb copied", pyperclip.paste() == "rgb(255, 136, 0)")
+
+        select(app, 0)
+        check("smart: phone button shown", bool(app.phone_button.winfo_manager()))
+        app.copy_phone_digits()
+        check("smart: phone digits copied", pyperclip.paste() == "905321234567")
+
+        select(app, 7)
+        check("smart: vscode button shown", bool(app.vscode_button.winfo_manager()))
+        errors_before = len(fake["errors"])
+        gui.shutil.which = lambda cmd: None
+        app.open_in_vscode()
+        check("smart: missing vscode handled gracefully", len(fake["errors"]) == errors_before + 1)
+
+        select(app, 6)
+        check("smart: upper button shown", bool(app.upper_button.winfo_manager()))
+        app.copy_uppercase()
+        check("smart: uppercase copied", pyperclip.paste() == "PYTHON DERSI\r\nIKINCI SATIR" or pyperclip.paste().startswith("PYTHON DERS"))
+    finally:
+        gui.shutil.which = old_which
+        close_window(root)
+
+
 def run():
     """Run all GUI tests."""
     use_fakes()
@@ -602,3 +674,5 @@ def run():
     test_excel_question()
     test_close_cancels_timers()
     test_close_without_errors()
+    test_category_colors()
+    test_smart_buttons()
