@@ -23,13 +23,15 @@ CODE_PATTERN = re.compile(
     r"|;\s*$"                                               # line ending with ;
     r"|=>"                                                  # arrow function
     r"|</?\w+>"                                             # HTML tag
-    r"|\w+\([^()\n]*\)",                                    # function call: name(...)
+    r"|\w\([^()\n]*\)",                                     # function call: name(...)
     re.MULTILINE,
 )
 
 
 def is_phone(text):
     """Return True if text (after optional Tel/Telefon prefix) has only phone characters and 10-13 digits."""
+    if not isinstance(text, str):
+        return False
     text = PHONE_PREFIX.sub("", text).strip()
     if not PHONE_CHARS.match(text):
         return False
@@ -39,6 +41,8 @@ def is_phone(text):
 
 def detect_type(text):
     """Detect the type of the given text and return it as a string."""
+    if not isinstance(text, str):
+        return "text"
     text = text.strip()
 
     for item_type, pattern in PATTERNS:

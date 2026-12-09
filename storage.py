@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -8,9 +9,121 @@ from openpyxl.utils import get_column_letter
 # Folder where this file lives, so history.json is always in the project folder.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HISTORY_FILE = os.path.join(BASE_DIR, "history.json")
+SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 MAX_ITEMS = 100
+MAX_TEXT_LENGTH = 10000
+CHECK_INTERVAL_MS = 500
 MAX_COLUMN_WIDTH = 60
 DAY_NAMES = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]  # short Turkish day names, Monday first
+
+DEFAULT_SETTINGS = {
+    "max_items": MAX_ITEMS,
+    "max_text_length": MAX_TEXT_LENGTH,
+    "check_interval_ms": CHECK_INTERVAL_MS,
+    "auto_delete_days": 0,  # 0 means disabled
+}
+
+SETTINGS_LIMITS = {
+    "max_items": (10, 1000),
+    "max_text_length": (100, 100000),
+    "check_interval_ms": (200, 5000),
+    "auto_delete_days": (0, 365),
+}
+
+
+def sanitize_settings(data):
+    """Return a valid settings dict by falling back to defaults for missing or invalid values."""
+    result = dict(DEFAULT_SETTINGS)
+    if not isinstance(data, dict):
+        return result
+
+    for key, (low, high) in SETTINGS_LIMITS.items():
+        raw = data.get(key)
+        if isinstance(raw, (bool, float)):
+            continue
+        try:
+            value = int(raw)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if low <= value <= high:
+            result[key] = value
+    return result
+
+
+def sanitize_history(data):
+    """Return a valid list of history records, skipping malformed entries."""
+    if not isinstance(data, list):
+        return []
+
+    cleaned = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        text = item.get("text")
+        if not isinstance(text, str):
+            continue
+        raw_type = item.get("type")
+        item_type = raw_type if isinstance(raw_type, str) and raw_type else "text"
+        raw_ts = item.get("timestamp")
+        timestamp = raw_ts if isinstance(raw_ts, str) else ""
+        pinned = bool(item.get("pinned", False))
+        record = {
+            "text": text,
+            "type": item_type,
+            "timestamp": timestamp,
+            "pinned": pinned,
+        }
+        raw_title = item.get("title")
+        if isinstance(raw_title, str) and raw_title:
+            record["title"] = raw_title
+        cleaned.append(record)
+    return cleaned
+
+
+def _atomic_write_json(data, path):
+    """Write JSON atomically via a temp file in the same folder; return False on OSError."""
+    target_path = os.path.abspath(path)
+    folder = os.path.dirname(target_path)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=folder,
+            prefix=".tmp_",
+            suffix=".json",
+            delete=False,
+        ) as temp_file:
+            temp_path = temp_file.name
+            json.dump(data, temp_file, ensure_ascii=False, indent=2)
+            temp_file.flush()
+        os.replace(temp_path, target_path)
+        return True
+    except OSError:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        return False
+
+
+def load_settings(path=SETTINGS_FILE):
+    """Load user settings from a JSON file, or return defaults if missing/broken."""
+    if not os.path.exists(path):
+        return dict(DEFAULT_SETTINGS)
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            data = json.load(file)
+        return sanitize_settings(data)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return dict(DEFAULT_SETTINGS)
+
+
+def save_settings(settings, path=SETTINGS_FILE):
+    """Save sanitized user settings to a JSON file atomically; return True on success."""
+    clean = sanitize_settings(settings)
+    return _atomic_write_json(clean, path)
 
 
 def load_history(path=HISTORY_FILE):
@@ -19,16 +132,16 @@ def load_history(path=HISTORY_FILE):
         return []
     try:
         with open(path, "r", encoding="utf-8") as file:
-            return json.load(file)
-    except (json.JSONDecodeError, OSError):
+            data = json.load(file)
+        return sanitize_history(data)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         # The file is broken or cannot be read: start with an empty history.
         return []
 
 
 def save_history(history, path=HISTORY_FILE):
-    """Save the history list to a JSON file."""
-    with open(path, "w", encoding="utf-8") as file:
-        json.dump(history, file, ensure_ascii=False, indent=2)
+    """Save the history list to a JSON file atomically; return True on success."""
+    return _atomic_write_json(history, path)
 
 
 def create_entry(text, item_type):
@@ -41,7 +154,7 @@ def create_entry(text, item_type):
     }
 
 
-def add_entry(history, text, item_type):
+def add_entry(history, text, item_type, max_items=MAX_ITEMS):
     """Add text to the top of the history, moving it up if it already exists."""
     for index, entry in enumerate(history):
         if entry["text"] == text:
@@ -56,22 +169,45 @@ def add_entry(history, text, item_type):
             return
 
     history.insert(0, create_entry(text, item_type))
-    trim_history(history)
+    trim_history(history, max_items=max_items)
 
 
-def trim_history(history):
-    """Remove the oldest unpinned records while the list is longer than MAX_ITEMS."""
-    while len(history) > MAX_ITEMS:
-        # Search from the end (oldest) for a record that is not pinned.
-        removed = False
-        for index in range(len(history) - 1, -1, -1):
-            if not history[index]["pinned"]:
-                history.pop(index)
-                removed = True
-                break
-        if not removed:
-            # Everything is pinned: nothing can be removed.
-            break
+def trim_history(history, max_items=MAX_ITEMS):
+    """Remove the oldest unpinned records while the list is longer than max_items (O(n))."""
+    limit = max(0, max_items)
+    excess = len(history) - limit
+    if excess <= 0:
+        return
+
+    kept_reversed = []
+    for entry in reversed(history):
+        if excess > 0 and not entry.get("pinned", False):
+            excess -= 1
+            continue
+        kept_reversed.append(entry)
+    kept_reversed.reverse()
+    history[:] = kept_reversed
+
+
+def remove_expired(history, max_age_days, today=None):
+    """Return a list without unpinned records older than max_age_days (0 disables expiry)."""
+    if max_age_days <= 0:
+        return list(history)
+
+    cutoff = (today or datetime.now().date()) - timedelta(days=max_age_days)
+    kept = []
+    for entry in history:
+        if entry.get("pinned"):
+            kept.append(entry)
+            continue
+        try:
+            entry_date = datetime.strptime(entry["timestamp"], "%Y-%m-%d %H:%M:%S").date()
+        except (ValueError, KeyError, TypeError):
+            kept.append(entry)
+            continue
+        if entry_date >= cutoff:
+            kept.append(entry)
+    return kept
 
 
 def toggle_pin(history, index):

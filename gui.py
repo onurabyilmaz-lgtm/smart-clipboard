@@ -15,9 +15,18 @@ from matplotlib.figure import Figure
 from detector import detect_type
 from scraper import TIMEOUT_SECONDS, TitleError, fetch_title, normalize_url
 from storage import (
+    CHECK_INTERVAL_MS,
+    DEFAULT_SETTINGS,
+    MAX_TEXT_LENGTH,
+    SETTINGS_LIMITS,
+    sanitize_settings,
     load_history,
     save_history,
+    load_settings,
+    save_settings,
     add_entry,
+    trim_history,
+    remove_expired,
     toggle_pin,
     delete_entry,
     clear_unpinned,
@@ -26,11 +35,9 @@ from storage import (
     export_to_excel,
 )
 
-CHECK_INTERVAL_MS = 500  # how often the clipboard is checked
 STATUS_CLEAR_MS = 3000   # how long a status message stays visible
 PREVIEW_LENGTH = 60
 TITLE_LENGTH = 80        # longer page titles are cut in the detail panel
-MAX_TEXT_LENGTH = 10000  # longer clipboard texts are not saved
 MIN_WIDTH = 760          # smallest window size, so buttons and details stay visible
 MIN_HEIGHT = 480
 PAUSED_TEXT = "⏸ Duraklatıldı"
@@ -54,17 +61,25 @@ TYPE_COLORS = {
 
 def turkish_lower(text):
     """Lowercase text with Turkish rules (İ -> i, I -> ı) before normal lower()."""
+    if not isinstance(text, str):
+        return ""
     # Python's lower() turns "I" into "i" and "İ" into "i̇", which is wrong for Turkish.
     return text.replace("İ", "i").replace("I", "ı").lower()
 
 
 def turkish_upper(text):
     """Uppercase text with Turkish rules (i -> İ, ı -> I) before normal upper()."""
+    if not isinstance(text, str):
+        return ""
     return text.replace("i", "İ").replace("ı", "I").upper()
 
 
 def matches_search(query, text):
     """Return True if query is found in text with Turkish OR normal lowercase rules."""
+    if not isinstance(query, str) or not isinstance(text, str):
+        return False
+    if query == "":
+        return True
     # Rule 1 (Turkish): "ışık" finds "IŞIK", "istanbul" finds "İstanbul".
     if turkish_lower(query) in turkish_lower(text):
         return True
@@ -72,11 +87,42 @@ def matches_search(query, text):
     return query.lower() in text.lower()
 
 
+def filter_and_sort_indices(history, query="", selected_type=ALL_TYPES):
+    """Return matching history indexes with pinned records first, preserving relative order."""
+    clean_query = query.strip() if isinstance(query, str) else ""
+    query_tr = turkish_lower(clean_query) if clean_query else ""
+    query_en = clean_query.lower() if clean_query else ""
+    check_type = selected_type != ALL_TYPES
+
+    pinned = []
+    others = []
+    for index, entry in enumerate(history):
+        if check_type and entry.get("type") != selected_type:
+            continue
+        if clean_query:
+            text = entry.get("text", "")
+            if not isinstance(text, str):
+                continue
+            if query_tr not in turkish_lower(text) and query_en not in text.lower():
+                continue
+        if entry.get("pinned"):
+            pinned.append(index)
+        else:
+            others.append(index)
+    return pinned + others
+
+
 class ClipboardApp:
     def __init__(self, root):
-        """Load the history, build the window and start watching the clipboard."""
+        """Load settings and history, build the window and start watching the clipboard."""
         self.root = root
+        self.settings = load_settings()
         self.history = load_history()
+        if self.settings["auto_delete_days"] > 0:
+            pruned = remove_expired(self.history, self.settings["auto_delete_days"])
+            if len(pruned) != len(self.history):
+                self.history = pruned
+                save_history(self.history)
         self.status_job = None  # id of the after() call that clears the status bar
         self.paused = False     # True while the "Duraklat" button is on
         self.temp_files = []    # temporary files opened in VS Code, deleted on close
@@ -108,12 +154,15 @@ class ClipboardApp:
         self.build_table()
 
     def build_status_bar(self):
-        """Create the status bar at the bottom with the pause button on its right."""
+        """Create the status bar at the bottom with settings and pause buttons on its right."""
         status_frame = ttk.Frame(self.root)
         status_frame.pack(side="bottom", fill="x")
 
         self.pause_button = ttk.Button(status_frame, text="Duraklat", command=self.toggle_pause)
         self.pause_button.pack(side="right", padx=4, pady=2)
+
+        self.settings_button = ttk.Button(status_frame, text="Ayarlar", command=self.open_settings)
+        self.settings_button.pack(side="right", padx=(4, 0), pady=2)
 
         self.status_label = ttk.Label(status_frame, text="", relief="sunken", anchor="w", padding=(6, 2))
         self.status_label.pack(side="left", fill="x", expand=True)
@@ -235,10 +284,21 @@ class ClipboardApp:
     def read_clipboard(self):
         """Return the clipboard text, or an empty string if it cannot be read."""
         try:
-            return pyperclip.paste()
-        except pyperclip.PyperclipException:
+            text = pyperclip.paste()
+        except (pyperclip.PyperclipException, OSError):
             # Another program may be using the clipboard right now.
             return ""
+        return text if isinstance(text, str) else ""
+
+    def write_clipboard(self, text):
+        """Copy text to the clipboard safely; return True on success, False on failure."""
+        try:
+            pyperclip.copy(text)
+        except (pyperclip.PyperclipException, OSError):
+            self.show_status("Panoya kopyalanamadı")
+            return False
+        self.last_text = text
+        return True
 
     def check_clipboard(self):
         """Add new clipboard text to the history (unless paused), then check again later."""
@@ -248,34 +308,39 @@ class ClipboardApp:
             self.last_text = text
             self.add_clipboard_text(text)
 
-        # Run this method again after CHECK_INTERVAL_MS (no threads needed).
-        self.root.after(CHECK_INTERVAL_MS, self.check_clipboard)
+        # Run this method again after the configured interval (no threads needed).
+        self.root.after(self.settings["check_interval_ms"], self.check_clipboard)
 
     def add_clipboard_text(self, text):
-        """Save a new clipboard text to the history, unless it is too long."""
-        if len(text) > MAX_TEXT_LENGTH:
+        """Save a new clipboard text to the history, unless it exceeds the length limit."""
+        max_len = self.settings["max_text_length"]
+        if len(text) > max_len:
             self.show_status(f"Metin çok uzun ({len(text)} karakter), kaydedilmedi")
             return
 
         # Remember the selection BEFORE the list changes (indexes will shift).
         selected_entry = self.get_selected_entry()
         item_type = detect_type(text)
-        add_entry(self.history, text, item_type)
-        save_history(self.history)
+        add_entry(self.history, text, item_type, max_items=self.settings["max_items"])
+        saved = save_history(self.history)
         self.refresh_list(selected_entry)
+        if saved is False:
+            self.show_status("Geçmiş diske kaydedilemedi")
 
     def refresh_list(self, selected_entry=None):
         """Redraw the table (pinned first, filtered) and select selected_entry again if given."""
         self.tree.delete(*self.tree.get_children())
 
-        # Only the records that match the search box and the type filter.
-        visible = [i for i, entry in enumerate(self.history) if self.matches_filter(entry)]
-        pinned = [i for i in visible if self.history[i]["pinned"]]
-        others = [i for i in visible if not self.history[i]["pinned"]]
+        # Only the records that match the search box and the type filter, pinned first.
+        ordered = filter_and_sort_indices(
+            self.history,
+            query=self.search_var.get(),
+            selected_type=self.type_var.get(),
+        )
 
-        self.count_label.config(text=f"{len(visible)} / {len(self.history)} kayıt")
+        self.count_label.config(text=f"{len(ordered)} / {len(self.history)} kayıt")
 
-        for index in pinned + others:
+        for index in ordered:
             entry = self.history[index]
             pin_mark = "📌" if entry["pinned"] else ""
             values = (pin_mark, entry["timestamp"], entry["type"], self.make_preview(entry["text"]))
@@ -439,9 +504,8 @@ class ClipboardApp:
             return
 
         compact = "".join(entry["text"].split())
-        pyperclip.copy(compact)
-        self.last_text = compact
-        self.show_status("Boşluksuz IBAN kopyalandı")
+        if self.write_clipboard(compact):
+            self.show_status("Boşluksuz IBAN kopyalandı")
 
     def open_in_vscode(self):
         """Save the selected code snippet to a temp file and open it in VS Code."""
@@ -475,13 +539,19 @@ class ClipboardApp:
         hex_value = entry["text"].strip().lstrip("#")
         if len(hex_value) == 3:
             hex_value = "".join(ch * 2 for ch in hex_value)
-        r = int(hex_value[0:2], 16)
-        g = int(hex_value[2:4], 16)
-        b = int(hex_value[4:6], 16)
+        if len(hex_value) != 6:
+            self.show_status("Geçersiz renk kodu")
+            return
+        try:
+            r = int(hex_value[0:2], 16)
+            g = int(hex_value[2:4], 16)
+            b = int(hex_value[4:6], 16)
+        except ValueError:
+            self.show_status("Geçersiz renk kodu")
+            return
         rgb_text = f"rgb({r}, {g}, {b})"
-        pyperclip.copy(rgb_text)
-        self.last_text = rgb_text
-        self.show_status(f"Kopyalandı: {rgb_text}")
+        if self.write_clipboard(rgb_text):
+            self.show_status(f"Kopyalandı: {rgb_text}")
 
     def copy_phone_digits(self):
         """Copy only the digits of the selected phone number to the clipboard."""
@@ -491,9 +561,8 @@ class ClipboardApp:
             return
 
         digits = "".join(re.findall(r"\d", entry["text"]))
-        pyperclip.copy(digits)
-        self.last_text = digits
-        self.show_status(f"Rakamlar kopyalandı: {digits}")
+        if self.write_clipboard(digits):
+            self.show_status(f"Rakamlar kopyalandı: {digits}")
 
     def copy_uppercase(self):
         """Copy the selected text in uppercase to the clipboard."""
@@ -503,9 +572,8 @@ class ClipboardApp:
             return
 
         upper_text = turkish_upper(entry["text"])
-        pyperclip.copy(upper_text)
-        self.last_text = upper_text
-        self.show_status("Büyük harf olarak kopyalandı")
+        if self.write_clipboard(upper_text):
+            self.show_status("Büyük harf olarak kopyalandı")
 
     def fetch_selected_title(self):
         """Download the title of the selected URL, save it in the record and show it."""
@@ -565,10 +633,8 @@ class ClipboardApp:
             self.show_status("Önce bir kayıt seç")
             return
 
-        pyperclip.copy(entry["text"])
-        # Remember it, so check_clipboard() does not add it again.
-        self.last_text = entry["text"]
-        self.show_status("Kopyalandı")
+        if self.write_clipboard(entry["text"]):
+            self.show_status("Kopyalandı")
 
     def toggle_pin_selected(self):
         """Pin or unpin the selected record."""
@@ -648,8 +714,8 @@ class ClipboardApp:
 
         try:
             export_to_excel(records, path)
-        except PermissionError:
-            # Usually happens when the same file is already open in Excel.
+        except OSError:
+            # Usually happens when the same file is already open in Excel or path is unwritable.
             messagebox.showerror("Hata", "Dosya kaydedilemedi. Excel'de açıksa kapatıp tekrar dene.")
             return
 
@@ -719,6 +785,80 @@ class ClipboardApp:
         canvas.get_tk_widget().pack(fill="both", expand=True)
         draw_chart()
         return figure
+
+    # ------------------------------------------------------------------
+    # Settings dialog
+    # ------------------------------------------------------------------
+
+    def apply_settings(self, new_settings):
+        """Save new settings and immediately apply history limits to the current list."""
+        self.settings = sanitize_settings(new_settings)
+        saved_settings = save_settings(self.settings)
+
+        selected_entry = self.get_selected_entry()
+        self.history = remove_expired(self.history, self.settings["auto_delete_days"])
+        trim_history(self.history, max_items=self.settings["max_items"])
+        saved_history = save_history(self.history)
+        self.refresh_list(selected_entry)
+        if saved_settings is False or saved_history is False:
+            self.show_status("Ayarlar uygulandı ancak diske kaydedilemedi")
+        else:
+            self.show_status(f"Ayarlar kaydedildi (limit: {self.settings['max_items']} kayıt)")
+
+    def open_settings(self):
+        """Open a dialog so the user can configure limits dynamically instead of fixed defaults."""
+        window = tk.Toplevel(self.root)
+        window.title("Ayarlar")
+        window.resizable(False, False)
+
+        container = ttk.Frame(window, padding=14)
+        container.pack(fill="both", expand=True)
+
+        fields = [
+            ("max_items", "Maksimum kayıt sayısı (10–1000):", 10),
+            ("max_text_length", "Maksimum metin uzunluğu (100–100000):", 500),
+            ("check_interval_ms", "Pano kontrol aralığı (200–5000 ms):", 100),
+            ("auto_delete_days", "Eski kayıtları otomatik sil (gün, 0=kapalı):", 1),
+        ]
+
+        vars_by_key = {}
+        for row, (key, label_text, step) in enumerate(fields):
+            low, high = SETTINGS_LIMITS[key]
+            ttk.Label(container, text=label_text).grid(row=row, column=0, sticky="w", pady=5, padx=(0, 12))
+            var = tk.StringVar(value=str(self.settings[key]))
+            vars_by_key[key] = var
+            spin = ttk.Spinbox(container, from_=low, to=high, increment=step, textvariable=var, width=10)
+            spin.grid(row=row, column=1, sticky="e", pady=5)
+
+        def reset_defaults():
+            """Restore all inputs in the dialog to their default values."""
+            for key, default_val in DEFAULT_SETTINGS.items():
+                vars_by_key[key].set(str(default_val))
+
+        def on_save():
+            """Validate the inputs, apply and save the settings, then close the window."""
+            parsed = {}
+            for key, label_text, _ in fields:
+                low, high = SETTINGS_LIMITS[key]
+                try:
+                    value = int(vars_by_key[key].get().strip())
+                except ValueError:
+                    messagebox.showerror("Hata", f"Geçersiz sayı: {label_text}")
+                    return
+                if not (low <= value <= high):
+                    messagebox.showerror("Hata", f"{label_text} {low} ile {high} arasında olmalı.")
+                    return
+                parsed[key] = value
+
+            self.apply_settings(parsed)
+            window.destroy()
+
+        btn_frame = ttk.Frame(container)
+        btn_frame.grid(row=len(fields), column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        ttk.Button(btn_frame, text="Varsayılana Sıfırla", command=reset_defaults).pack(side="left")
+        ttk.Button(btn_frame, text="Kaydet", command=on_save).pack(side="right")
+
+        return window
 
     # ------------------------------------------------------------------
     # Status bar

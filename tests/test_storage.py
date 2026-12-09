@@ -120,6 +120,48 @@ def test_excel_file():
     check("column width is at most 60", sheet.column_dimensions["A"].width == storage.MAX_COLUMN_WIDTH)
 
 
+def test_settings_and_dynamic_limits():
+    """Settings save/load cleanly, reject invalid values, and drive dynamic trim/expiry."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "settings.json")
+        check("missing settings -> defaults", storage.load_settings(path) == storage.DEFAULT_SETTINGS)
+
+        custom = {"max_items": 25, "max_text_length": 500, "check_interval_ms": 1000, "auto_delete_days": 14}
+        storage.save_settings(custom, path)
+        check("save + load settings", storage.load_settings(path) == custom)
+
+        broken = os.path.join(folder, "broken_settings.json")
+        with open(broken, "w", encoding="utf-8") as file:
+            file.write("{ invalid json")
+        check("broken settings -> defaults", storage.load_settings(broken) == storage.DEFAULT_SETTINGS)
+
+    sanitized = storage.sanitize_settings({
+        "max_items": -5,
+        "max_text_length": "abc",
+        "check_interval_ms": True,
+        "auto_delete_days": 30,
+    })
+    check("invalid max_items falls back to default", sanitized["max_items"] == storage.MAX_ITEMS)
+    check("invalid max_text_length falls back to default", sanitized["max_text_length"] == storage.MAX_TEXT_LENGTH)
+    check("bool check_interval_ms rejected", sanitized["check_interval_ms"] == storage.CHECK_INTERVAL_MS)
+    check("valid auto_delete_days kept", sanitized["auto_delete_days"] == 30)
+
+    history = []
+    for n in range(15):
+        storage.add_entry(history, str(n), "text", max_items=10)
+    check("dynamic max_items=10 trims list", len(history) == 10)
+
+    today = date(2026, 12, 9)
+    dated = [
+        {"text": "fresh", "type": "text", "timestamp": "2026-12-08 10:00:00", "pinned": False},
+        {"text": "old_unpinned", "type": "text", "timestamp": "2026-11-01 10:00:00", "pinned": False},
+        {"text": "old_pinned", "type": "text", "timestamp": "2026-11-01 10:00:00", "pinned": True},
+    ]
+    check("auto_delete_days=0 keeps all", len(storage.remove_expired(dated, 0, today=today)) == 3)
+    kept = [e["text"] for e in storage.remove_expired(dated, 7, today=today)]
+    check("expired unpinned removed, pinned kept", kept == ["fresh", "old_pinned"])
+
+
 def run():
     """Run all storage tests."""
     test_add_and_duplicate()
@@ -130,3 +172,4 @@ def run():
     test_count_by_type()
     test_count_by_day()
     test_excel_file()
+    test_settings_and_dynamic_limits()

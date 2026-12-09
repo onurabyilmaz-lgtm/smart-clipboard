@@ -16,6 +16,8 @@ class TitleError(Exception):
 
 def normalize_url(url):
     """Remove spaces around the URL and add https:// if it starts with www."""
+    if not isinstance(url, str):
+        return ""
     url = url.strip()
     if url.lower().startswith("www."):
         url = "https://" + url
@@ -24,6 +26,8 @@ def normalize_url(url):
 
 def extract_title(html):
     """Return the text of the <title> tag (spaces cleaned), or None if there is no title."""
+    if not isinstance(html, (str, bytes)):
+        return None
     soup = BeautifulSoup(html, "html.parser")
     if soup.title is None:
         return None

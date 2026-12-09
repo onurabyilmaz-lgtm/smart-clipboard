@@ -14,7 +14,7 @@ from scraper import TitleError
 
 # Things the fake dialogs and browser remember, so the tests can check them.
 # "export_choice" is the fake answer to "only visible records?" (True/False/None).
-fake = {"opened_urls": [], "errors": [], "save_path": "", "export_choice": True, "saved": []}
+fake = {"opened_urls": [], "errors": [], "save_path": "", "export_choice": True, "saved": [], "settings": []}
 
 
 def sample_history():
@@ -33,6 +33,8 @@ def use_fakes():
     gui.load_history = sample_history
     # Never write the real history.json; only remember how many records were "saved".
     gui.save_history = lambda history: fake["saved"].append(len(history))
+    gui.load_settings = lambda: dict(gui.DEFAULT_SETTINGS)
+    gui.save_settings = lambda settings: fake["settings"].append(dict(settings))
     gui.messagebox.askyesno = lambda *args: True
     gui.messagebox.askyesnocancel = lambda *args: fake["export_choice"]
     gui.messagebox.showerror = lambda *args: fake["errors"].append(args)
@@ -645,8 +647,13 @@ def test_smart_buttons():
         check("smart: missing vscode status", status(app) == "VS Code bulunamadı")
 
         gui.shutil.which = lambda cmd: "code"
-        gui.subprocess.Popen = lambda args: created_temp.append(args[1])
+        gui.subprocess.Popen = (
+            lambda args, *a, **kw: created_temp.append(args[1])
+            if args and args[0] == "code"
+            else old_popen(args, *a, **kw)
+        )
         app.open_in_vscode()
+        gui.subprocess.Popen = old_popen
         check("smart: vscode temp file created", len(created_temp) == 1 and os.path.exists(created_temp[0]))
 
         select(app, 7)
@@ -664,6 +671,41 @@ def test_smart_buttons():
         app.on_close()
         if created_temp:
             check("smart: temp file deleted on close", not os.path.exists(created_temp[0]))
+
+
+def test_settings_dialog():
+    """Settings button opens the dialog and dynamic limits are applied immediately."""
+    fake["settings"].clear()
+    root, app = make_app()
+    try:
+        check("settings button visible", app.settings_button.winfo_ismapped())
+        win = app.open_settings()
+        pump(root, 0.1)
+        check("settings dialog opened", isinstance(win, tk.Toplevel) and win.winfo_exists())
+        win.destroy()
+
+        # Put 12 records in history, pin the oldest, then lower max_items to 10.
+        app.history = [
+            {"text": f"item {i}", "type": "text", "timestamp": "2026-12-09 10:00:00", "pinned": (i == 11)}
+            for i in range(12)
+        ]
+        app.refresh_list()
+        app.apply_settings({
+            "max_items": 10,
+            "max_text_length": 150,
+            "check_interval_ms": 500,
+            "auto_delete_days": 0,
+        })
+        check("settings saved via save_settings", len(fake["settings"]) == 1 and fake["settings"][0]["max_items"] == 10)
+        check("history trimmed to new max_items=10", len(app.history) == 10)
+        check("pinned oldest record kept after trim", any(e["text"] == "item 11" for e in app.history))
+
+        # Dynamic max_text_length (150) should reject 151-character text.
+        app.add_clipboard_text("x" * 151)
+        check("dynamic max_text_length rejects 151 chars", "çok uzun" in status(app))
+        check("151-char text not added", len(app.history) == 10)
+    finally:
+        close_window(root)
 
 
 def run():
@@ -691,3 +733,4 @@ def run():
     test_close_without_errors()
     test_category_colors()
     test_smart_buttons()
+    test_settings_dialog()
